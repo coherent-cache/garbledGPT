@@ -61,6 +61,11 @@ def fixed_mul(a: int, b: int, config: FixedPointConfig) -> int:
     return _saturate(int(rescaled), config)
 
 
+def fixed_add(a: int, b: int, config: FixedPointConfig) -> int:
+    summed = int(a) + int(b)
+    return _saturate(summed, config)
+
+
 def fixed_dot(a: np.ndarray, b: np.ndarray, config: FixedPointConfig) -> int:
     av = np.asarray(a, dtype=np.int64)
     bv = np.asarray(b, dtype=np.int64)

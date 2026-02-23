@@ -9,3 +9,6 @@ __pycache__/
 
 # Rust
 rust/target/
+
+# Benchmark outputs (keep analysis scripts, ignore generated artifacts)
+benchmarks/results/
