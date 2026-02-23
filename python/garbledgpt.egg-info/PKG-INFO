@@ -1,0 +1,9 @@
+Metadata-Version: 2.4
+Name: garbledgpt
+Version: 0.1.0
+Summary: garbledGPT Python utilities
+Requires-Python: <3.12,>=3.11
+Requires-Dist: numpy
+Requires-Dist: transformers
+Requires-Dist: torch
+Requires-Dist: safetensors

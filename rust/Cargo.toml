@@ -1,0 +1,3 @@
+[workspace]
+members = ["crates/garbledgpt-core"]
+resolver = "2"
