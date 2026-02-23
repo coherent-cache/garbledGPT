@@ -41,9 +41,16 @@ pub fn matmul_fixed(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixed_point::{fixed_to_float, float_to_fixed, Q8_8, Q16_16};
+    use crate::fixed_point::{fixed_to_float, float_to_fixed, Q16_16, Q8_8};
 
-    fn reference_matmul(a: &[i64], b: &[i64], m: usize, k: usize, n: usize, frac_bits: u32) -> Vec<i64> {
+    fn reference_matmul(
+        a: &[i64],
+        b: &[i64],
+        m: usize,
+        k: usize,
+        n: usize,
+        frac_bits: u32,
+    ) -> Vec<i64> {
         let mut out = vec![0_i64; m * n];
         let scale = 1_i128 << frac_bits;
         let half = scale >> 1;

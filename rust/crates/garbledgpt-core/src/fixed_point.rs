@@ -60,7 +60,11 @@ pub fn fixed_add(a: i64, b: i64, config: &FixedPointConfig) -> i64 {
 }
 
 pub fn fixed_dot(a: &[i64], b: &[i64], config: &FixedPointConfig) -> i64 {
-    assert_eq!(a.len(), b.len(), "fixed_dot inputs must have the same length");
+    assert_eq!(
+        a.len(),
+        b.len(),
+        "fixed_dot inputs must have the same length"
+    );
     let mut acc: i128 = 0;
     for (&ai, &bi) in a.iter().zip(b.iter()) {
         acc += (ai as i128) * (bi as i128);

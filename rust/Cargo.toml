@@ -1,3 +1,7 @@
 [workspace]
-members = ["crates/garbledgpt-core", "crates/garbledgpt-bench"]
+members = [
+    "crates/garbledgpt-core",
+    "crates/garbledgpt-gc",
+    "crates/garbledgpt-bench",
+]
 resolver = "2"

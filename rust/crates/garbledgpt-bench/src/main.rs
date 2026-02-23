@@ -1,7 +1,12 @@
-use clap::{Parser, Subcommand, ValueEnum};
 use chrono::{SecondsFormat, Utc};
-use garbledgpt_core::fixed_point::{fixed_to_float, float_to_fixed, FixedPointConfig, Q16_16, Q8_8};
+use clap::{Parser, Subcommand, ValueEnum};
+use fancy_garbling::{dummy::Dummy, informer::Informer, AllWire, CrtBundle, Evaluator, Garbler};
+use garbledgpt_core::fixed_point::{
+    fixed_to_float, float_to_fixed, FixedPointConfig, Q16_16, Q8_8,
+};
 use garbledgpt_core::matmul::matmul_fixed;
+use garbledgpt_gc::matmul::{matmul as gc_matmul, reveal_outputs};
+use garbledgpt_gc::ops::{crt_modulus_odd_10_primes, CtrRole, GcResult, TransformerOps};
 use rand::distributions::{Distribution, Uniform};
 use rand::SeedableRng;
 use rand_chacha::ChaCha20Rng;
@@ -9,6 +14,7 @@ use serde::Serialize;
 use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
+use swanky_aes_rng::AesRng;
 
 #[derive(Parser, Debug)]
 #[command(author, version, about = "garbledGPT benchmark harness")]
@@ -20,6 +26,8 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum Command {
     Matmul(MatmulArgs),
+    #[command(name = "gc-matmul")]
+    GcMatmul(GcMatmulArgs),
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
@@ -32,6 +40,22 @@ enum PrecisionArg {
     Both,
 }
 
+#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
+enum GcPrecisionArg {
+    #[value(name = "q8.8")]
+    Q8_8,
+    #[value(name = "q16.16")]
+    Q16_16,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
+enum GcModeArg {
+    #[value(name = "informer")]
+    Informer,
+    #[value(name = "streaming")]
+    Streaming,
+}
+
 #[derive(Parser, Debug)]
 struct MatmulArgs {
     #[arg(long = "dims", action = clap::ArgAction::Append)]
@@ -39,6 +63,22 @@ struct MatmulArgs {
     #[arg(long, value_enum, default_value_t = PrecisionArg::Both)]
     precision: PrecisionArg,
     #[arg(long, default_value_t = 100)]
+    iterations: usize,
+    #[arg(long, default_value_t = 42)]
+    seed: u64,
+    #[arg(long)]
+    output: Option<PathBuf>,
+}
+
+#[derive(Parser, Debug)]
+struct GcMatmulArgs {
+    #[arg(long = "dims", action = clap::ArgAction::Append)]
+    dims: Vec<String>,
+    #[arg(long, value_enum, default_value_t = GcPrecisionArg::Q8_8)]
+    precision: GcPrecisionArg,
+    #[arg(long, value_enum, default_value_t = GcModeArg::Informer)]
+    mode: GcModeArg,
+    #[arg(long, default_value_t = 10)]
     iterations: usize,
     #[arg(long, default_value_t = 42)]
     seed: u64,
@@ -103,9 +143,57 @@ struct SystemInfo {
     rust_version: String,
 }
 
+#[derive(Serialize, Clone)]
+struct GcTimingMs {
+    t_ot: f64,
+    t_garble: f64,
+    t_eval: f64,
+    t_total: f64,
+}
+
+#[derive(Serialize, Clone)]
+struct GcCommunicationBytes {
+    comm_ot_bytes: usize,
+    comm_garbled_tables_bytes: usize,
+    comm_total_bytes: usize,
+}
+
+#[derive(Serialize, Clone)]
+struct GcGateCounts {
+    gates_proj: usize,
+    proj_avg_table_size: f64,
+    gates_total_non_free: usize,
+}
+
+#[derive(Serialize, Clone)]
+struct GcAccuracy {
+    gc_matches_plaintext: bool,
+}
+
+#[derive(Serialize, Clone)]
+struct GcBenchmarkResult {
+    phase: u32,
+    operation: String,
+    mode: String,
+    dimensions: Dimensions,
+    precision: String,
+    seed: u64,
+    iterations: usize,
+    timing_ms: GcTimingMs,
+    communication_bytes: GcCommunicationBytes,
+    gate_counts: GcGateCounts,
+    accuracy: GcAccuracy,
+    system: SystemInfo,
+    timestamp: String,
+}
+
 fn default_dims() -> Vec<Dims> {
     vec![
-        Dims { m: 1, k: 768, n: 768 },
+        Dims {
+            m: 1,
+            k: 768,
+            n: 768,
+        },
         Dims {
             m: 1,
             k: 768,
@@ -176,6 +264,19 @@ fn precision_specs(arg: PrecisionArg) -> Vec<PrecisionSpec> {
     }
 }
 
+fn gc_precision_spec(arg: GcPrecisionArg) -> PrecisionSpec {
+    match arg {
+        GcPrecisionArg::Q8_8 => PrecisionSpec {
+            name: "Q8.8",
+            config: Q8_8,
+        },
+        GcPrecisionArg::Q16_16 => PrecisionSpec {
+            name: "Q16.16",
+            config: Q16_16,
+        },
+    }
+}
+
 fn generate_inputs(seed: u64, dims: Dims) -> (Vec<f64>, Vec<f64>) {
     let mixed_seed = seed
         ^ ((dims.m as u64).wrapping_mul(73_856_093))
@@ -184,8 +285,30 @@ fn generate_inputs(seed: u64, dims: Dims) -> (Vec<f64>, Vec<f64>) {
     let mut rng = ChaCha20Rng::seed_from_u64(mixed_seed);
     let dist = Uniform::new(-2.0f64, 2.0f64);
 
-    let a = (0..(dims.m * dims.k)).map(|_| dist.sample(&mut rng)).collect();
-    let b = (0..(dims.k * dims.n)).map(|_| dist.sample(&mut rng)).collect();
+    let a = (0..(dims.m * dims.k))
+        .map(|_| dist.sample(&mut rng))
+        .collect();
+    let b = (0..(dims.k * dims.n))
+        .map(|_| dist.sample(&mut rng))
+        .collect();
+    (a, b)
+}
+
+fn generate_gc_inputs(seed: u64, dims: Dims, cfg: &FixedPointConfig) -> (Vec<i64>, Vec<i64>) {
+    let mixed_seed = seed
+        ^ ((dims.m as u64).wrapping_mul(11_111_111))
+        ^ ((dims.k as u64).wrapping_mul(22_222_223))
+        ^ ((dims.n as u64).wrapping_mul(33_333_331));
+    let mut rng = ChaCha20Rng::seed_from_u64(mixed_seed);
+    let scale = 1_i64 << cfg.frac_bits;
+    let dist = Uniform::new_inclusive(-8_i64, 8_i64);
+
+    let a = (0..(dims.m * dims.k))
+        .map(|_| dist.sample(&mut rng) * scale)
+        .collect();
+    let b = (0..(dims.k * dims.n))
+        .map(|_| dist.sample(&mut rng) * scale)
+        .collect();
     (a, b)
 }
 
@@ -300,9 +423,248 @@ fn run_one_case(dims: Dims, spec: &PrecisionSpec, seed: u64, iterations: usize) 
     }
 }
 
+fn run_gc_informer_once(
+    dims: Dims,
+    spec: &PrecisionSpec,
+    seed: u64,
+) -> Result<(Vec<i64>, fancy_garbling::informer::InformerStats, f64), String> {
+    let modulus = crt_modulus_odd_10_primes();
+    let (x, w) = generate_gc_inputs(seed, dims, &spec.config);
+    let w_opt: Vec<Option<i64>> = w.into_iter().map(Some).collect();
+
+    let started = Instant::now();
+    let (opened, stats) = swanky_channel::Channel::with(std::io::empty(), |channel| {
+        let mut informer = Informer::new(Dummy::new());
+        let ops = TransformerOps::crt(
+            modulus,
+            spec.config.frac_bits,
+            spec.config.total_bits,
+            CtrRole::Informer,
+        );
+
+        let x_inf = x
+            .iter()
+            .map(|v| (ops.garbler_input)(&mut informer, *v, channel))
+            .collect::<GcResult<Vec<_>>>()?;
+        let ys = gc_matmul(
+            &ops,
+            &mut informer,
+            &x_inf,
+            &w_opt,
+            dims.m,
+            dims.k,
+            dims.n,
+            channel,
+        )?;
+        let opened = reveal_outputs(&ops, &mut informer, &ys, channel)?
+            .into_iter()
+            .map(|v| v.expect("informer+dummy should output concrete values"))
+            .collect::<Vec<_>>();
+        Ok((opened, informer.stats()))
+    })
+    .map_err(|e| e.to_string())?;
+
+    Ok((opened, stats, started.elapsed().as_secs_f64() * 1000.0))
+}
+
+fn run_gc_streaming_once(
+    dims: Dims,
+    spec: &PrecisionSpec,
+    seed: u64,
+) -> Result<(Vec<i64>, f64, f64, f64), String> {
+    let modulus = crt_modulus_odd_10_primes();
+    let (x, w) = generate_gc_inputs(seed, dims, &spec.config);
+    let w_opt: Vec<Option<i64>> = w.iter().copied().map(Some).collect();
+    let w_none = vec![None; w.len()];
+
+    let total_start = Instant::now();
+    let ((garble_ms, _), (eval_out, eval_ms)) = swanky_channel::local::local_channel_pair(
+        |channel| {
+            let gb_start = Instant::now();
+            let mut gb = Garbler::<_, AllWire>::new(AesRng::new(), channel)?;
+            let ops = TransformerOps::crt(
+                modulus,
+                spec.config.frac_bits,
+                spec.config.total_bits,
+                CtrRole::Garbler,
+            );
+
+            let x_gb = x
+                .iter()
+                .map(|v| (ops.garbler_input)(&mut gb, *v, channel))
+                .collect::<GcResult<Vec<_>>>()?;
+            let ys = gc_matmul(
+                &ops, &mut gb, &x_gb, &w_opt, dims.m, dims.k, dims.n, channel,
+            )?;
+            let _ = reveal_outputs(&ops, &mut gb, &ys, channel)?;
+            Ok((gb_start.elapsed().as_secs_f64() * 1000.0, ()))
+        },
+        |channel| {
+            let ev_start = Instant::now();
+            let mut ev = Evaluator::<AllWire>::new(channel)?;
+            let ops = TransformerOps::crt_evaluator(
+                modulus,
+                spec.config.frac_bits,
+                spec.config.total_bits,
+            );
+            let factors = fancy_garbling::util::factor(modulus);
+            let x_ev = (0..(dims.m * dims.k))
+                .map(|_| {
+                    let ws = factors
+                        .iter()
+                        .map(|q| ev.read_wire(*q, channel))
+                        .collect::<GcResult<Vec<_>>>()?;
+                    Ok(CrtBundle::new(ws))
+                })
+                .collect::<GcResult<Vec<_>>>()?;
+            let ys = gc_matmul(
+                &ops, &mut ev, &x_ev, &w_none, dims.m, dims.k, dims.n, channel,
+            )?;
+            let opened = reveal_outputs(&ops, &mut ev, &ys, channel)?
+                .into_iter()
+                .map(|v| v.expect("evaluator should output concrete values"))
+                .collect::<Vec<_>>();
+            Ok((opened, ev_start.elapsed().as_secs_f64() * 1000.0))
+        },
+    )
+    .map_err(|e| e.to_string())?;
+
+    let total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
+    Ok((eval_out, garble_ms, eval_ms, total_ms))
+}
+
+fn estimate_comm_ot_bytes(stats: &fancy_garbling::informer::InformerStats) -> usize {
+    stats
+        .evaluator_input_moduli()
+        .iter()
+        .map(|q| ((*q as f64).log2().ceil() as usize) * 48)
+        .sum::<usize>()
+}
+
+fn run_gc_case(
+    dims: Dims,
+    spec: &PrecisionSpec,
+    mode: GcModeArg,
+    seed: u64,
+    iterations: usize,
+) -> Result<GcBenchmarkResult, String> {
+    let (x, w) = generate_gc_inputs(seed, dims, &spec.config);
+    let expected = matmul_fixed(&x, &w, dims.m, dims.k, dims.n, &spec.config);
+
+    let mut samples_total = Vec::with_capacity(iterations);
+    let mut samples_garble = Vec::with_capacity(iterations);
+    let mut samples_eval = Vec::with_capacity(iterations);
+    let mut samples_ot = Vec::with_capacity(iterations);
+
+    let (reference_stats, last_output) = match mode {
+        GcModeArg::Informer => {
+            let mut output = Vec::new();
+            let mut stats = None;
+            for it in 0..iterations {
+                let seed_i = seed.wrapping_add(it as u64);
+                let (opened, run_stats, total_ms) = run_gc_informer_once(dims, spec, seed_i)?;
+                output = opened;
+                stats = Some(run_stats);
+                samples_total.push(total_ms);
+                samples_garble.push(total_ms);
+                samples_eval.push(0.0);
+                samples_ot.push(0.0);
+            }
+            (stats.expect("informer stats missing"), output)
+        }
+        GcModeArg::Streaming => {
+            let (_, stats, _) = run_gc_informer_once(dims, spec, seed)?;
+            let mut output = Vec::new();
+            for it in 0..iterations {
+                let seed_i = seed.wrapping_add(it as u64);
+                let (opened, garble_ms, eval_ms, total_ms) =
+                    run_gc_streaming_once(dims, spec, seed_i)?;
+                output = opened;
+                samples_total.push(total_ms);
+                samples_garble.push(garble_ms);
+                samples_eval.push(eval_ms);
+                samples_ot.push(0.0);
+            }
+            (stats, output)
+        }
+    };
+
+    let median = |xs: &mut Vec<f64>| -> f64 {
+        xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        if xs.is_empty() {
+            0.0
+        } else if xs.len() % 2 == 1 {
+            xs[xs.len() / 2]
+        } else {
+            let i = xs.len() / 2;
+            (xs[i - 1] + xs[i]) * 0.5
+        }
+    };
+
+    let gates_proj = reference_stats.num_projs();
+    let gates_total_non_free = reference_stats.num_projs() + reference_stats.num_muls();
+    let comm_garbled_tables_bytes = reference_stats.num_ciphertexts() * 16;
+    let comm_ot_bytes = estimate_comm_ot_bytes(&reference_stats);
+
+    let mut total_sorted = samples_total.clone();
+    let mut garble_sorted = samples_garble.clone();
+    let mut eval_sorted = samples_eval.clone();
+    let mut ot_sorted = samples_ot.clone();
+
+    Ok(GcBenchmarkResult {
+        phase: 1,
+        operation: "gc_matmul".to_string(),
+        mode: match mode {
+            GcModeArg::Informer => "informer".to_string(),
+            GcModeArg::Streaming => "streaming".to_string(),
+        },
+        dimensions: Dimensions {
+            m: dims.m,
+            k: dims.k,
+            n: dims.n,
+        },
+        precision: spec.name.to_string(),
+        seed,
+        iterations,
+        timing_ms: GcTimingMs {
+            t_ot: median(&mut ot_sorted),
+            t_garble: median(&mut garble_sorted),
+            t_eval: median(&mut eval_sorted),
+            t_total: median(&mut total_sorted),
+        },
+        communication_bytes: GcCommunicationBytes {
+            comm_ot_bytes,
+            comm_garbled_tables_bytes,
+            comm_total_bytes: comm_ot_bytes + comm_garbled_tables_bytes,
+        },
+        gate_counts: GcGateCounts {
+            gates_proj,
+            proj_avg_table_size: if gates_proj == 0 {
+                0.0
+            } else {
+                reference_stats.num_ciphertexts() as f64 / gates_proj as f64
+            },
+            gates_total_non_free,
+        },
+        accuracy: GcAccuracy {
+            gc_matches_plaintext: last_output == expected,
+        },
+        system: SystemInfo {
+            cpu: std::env::consts::ARCH.to_string(),
+            rust_version: rust_version_string(),
+        },
+        timestamp: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+    })
+}
+
 fn rust_version_string() -> String {
-    match std::process::Command::new("rustc").arg("--version").output() {
-        Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout).trim().to_string(),
+    match std::process::Command::new("rustc")
+        .arg("--version")
+        .output()
+    {
+        Ok(output) if output.status.success() => {
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        }
         _ => "unknown".to_string(),
     }
 }
@@ -319,6 +681,24 @@ fn print_table(results: &[BenchmarkResult]) {
             item.precision,
             item.timing_ms.rust_plaintext_median,
             item.accuracy.rmse
+        );
+    }
+}
+
+fn print_gc_table(results: &[GcBenchmarkResult]) {
+    println!("Dimension      Precision  Mode       Total(ms)  Proj gates   Match");
+    println!("--------------------------------------------------------------------");
+    for item in results {
+        println!(
+            "({},{},{})  {:<9} {:<10} {:>9.3}  {:>10}   {}",
+            item.dimensions.m,
+            item.dimensions.k,
+            item.dimensions.n,
+            item.precision,
+            item.mode,
+            item.timing_ms.t_total,
+            item.gate_counts.gates_proj,
+            item.accuracy.gc_matches_plaintext
         );
     }
 }
@@ -342,6 +722,33 @@ fn main() -> Result<(), String> {
             }
 
             print_table(&results);
+
+            if let Some(path) = args.output {
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                let json = serde_json::to_string_pretty(&results).map_err(|e| e.to_string())?;
+                fs::write(path, json).map_err(|e| e.to_string())?;
+            }
+        }
+        Command::GcMatmul(args) => {
+            if args.iterations == 0 {
+                return Err("--iterations must be > 0".to_string());
+            }
+            let dims = parse_dims(&args.dims)?;
+            let spec = gc_precision_spec(args.precision);
+            let mut results = Vec::new();
+            for dim in dims {
+                results.push(run_gc_case(
+                    dim,
+                    &spec,
+                    args.mode,
+                    args.seed,
+                    args.iterations,
+                )?);
+            }
+
+            print_gc_table(&results);
 
             if let Some(path) = args.output {
                 if let Some(parent) = path.parent() {
@@ -391,5 +798,18 @@ mod tests {
         assert_eq!(a.accuracy.mean_abs_error, b.accuracy.mean_abs_error);
         assert_eq!(a.accuracy.max_rel_error, b.accuracy.max_rel_error);
         assert_eq!(a.accuracy.rmse, b.accuracy.rmse);
+    }
+
+    #[test]
+    fn gc_case_small_reports_required_fields() {
+        let dims = Dims { m: 1, k: 4, n: 4 };
+        let spec = PrecisionSpec {
+            name: "Q8.8",
+            config: Q8_8,
+        };
+        let result = run_gc_case(dims, &spec, GcModeArg::Informer, 7, 1).expect("run gc case");
+        assert_eq!(result.operation, "gc_matmul");
+        assert!(result.gate_counts.gates_proj > 0);
+        assert!(result.communication_bytes.comm_total_bytes > 0);
     }
 }

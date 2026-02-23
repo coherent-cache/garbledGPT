@@ -1,0 +1,13 @@
+[package]
+name = "garbledgpt-gc"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+garbledgpt-core = { path = "../garbledgpt-core" }
+fancy-garbling = { git = "https://github.com/GaloisInc/swanky.git", branch = "dev", package = "fancy-garbling" }
+swanky-channel = { git = "https://github.com/GaloisInc/swanky.git", branch = "dev", package = "swanky-channel" }
+swanky-error = { git = "https://github.com/GaloisInc/swanky.git", branch = "dev", package = "swanky-error" }
+
+[dev-dependencies]
+swanky-aes-rng = { git = "https://github.com/GaloisInc/swanky.git", branch = "dev", package = "swanky-aes-rng" }
