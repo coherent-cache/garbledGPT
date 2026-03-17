@@ -2,13 +2,15 @@
 weights/
 
 # Python
+.venv/
 python/.venv/
 python/.pytest_cache/
 __pycache__/
 *.pyc
+*.egg-info/
 
 # Rust
 rust/target/
 
-# Benchmark outputs (keep analysis scripts, ignore generated artifacts)
-benchmarks/results/
+# Experiment results (regenerated from benchmarks)
+experiments/*/results/

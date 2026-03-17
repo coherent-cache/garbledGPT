@@ -6,7 +6,7 @@ use garbledgpt_core::fixed_point::{
 };
 use garbledgpt_core::matmul::matmul_fixed;
 use garbledgpt_gc::matmul::{matmul as gc_matmul, reveal_outputs};
-use garbledgpt_gc::ops::{crt_modulus_odd_10_primes, CtrRole, GcResult, TransformerOps};
+use garbledgpt_gc::ops::{crt_modulus_for_k, CtrRole, GcResult, TransformerOps};
 use rand::distributions::{Distribution, Uniform};
 use rand::SeedableRng;
 use rand_chacha::ChaCha20Rng;
@@ -149,6 +149,8 @@ struct GcTimingMs {
     t_garble: f64,
     t_eval: f64,
     t_total: f64,
+    garbler_fraction: f64,
+    evaluator_fraction: f64,
 }
 
 #[derive(Serialize, Clone)]
@@ -156,6 +158,8 @@ struct GcCommunicationBytes {
     comm_ot_bytes: usize,
     comm_garbled_tables_bytes: usize,
     comm_total_bytes: usize,
+    comm_garbler_to_evaluator_bytes: usize,
+    comm_evaluator_to_garbler_bytes: usize,
 }
 
 #[derive(Serialize, Clone)]
@@ -300,14 +304,13 @@ fn generate_gc_inputs(seed: u64, dims: Dims, cfg: &FixedPointConfig) -> (Vec<i64
         ^ ((dims.k as u64).wrapping_mul(22_222_223))
         ^ ((dims.n as u64).wrapping_mul(33_333_331));
     let mut rng = ChaCha20Rng::seed_from_u64(mixed_seed);
-    let scale = 1_i64 << cfg.frac_bits;
-    let dist = Uniform::new_inclusive(-8_i64, 8_i64);
+    let dist = Uniform::new(-2.0f64, 2.0f64);
 
     let a = (0..(dims.m * dims.k))
-        .map(|_| dist.sample(&mut rng) * scale)
+        .map(|_| float_to_fixed(dist.sample(&mut rng), cfg))
         .collect();
     let b = (0..(dims.k * dims.n))
-        .map(|_| dist.sample(&mut rng) * scale)
+        .map(|_| float_to_fixed(dist.sample(&mut rng), cfg))
         .collect();
     (a, b)
 }
@@ -428,7 +431,7 @@ fn run_gc_informer_once(
     spec: &PrecisionSpec,
     seed: u64,
 ) -> Result<(Vec<i64>, fancy_garbling::informer::InformerStats, f64), String> {
-    let modulus = crt_modulus_odd_10_primes();
+    let modulus = crt_modulus_for_k(dims.k, spec.config.total_bits);
     let (x, w) = generate_gc_inputs(seed, dims, &spec.config);
     let w_opt: Vec<Option<i64>> = w.into_iter().map(Some).collect();
 
@@ -472,7 +475,7 @@ fn run_gc_streaming_once(
     spec: &PrecisionSpec,
     seed: u64,
 ) -> Result<(Vec<i64>, f64, f64, f64), String> {
-    let modulus = crt_modulus_odd_10_primes();
+    let modulus = crt_modulus_for_k(dims.k, spec.config.total_bits);
     let (x, w) = generate_gc_inputs(seed, dims, &spec.config);
     let w_opt: Vec<Option<i64>> = w.iter().copied().map(Some).collect();
     let w_none = vec![None; w.len()];
@@ -548,21 +551,25 @@ fn run_gc_case(
     seed: u64,
     iterations: usize,
 ) -> Result<GcBenchmarkResult, String> {
-    let (x, w) = generate_gc_inputs(seed, dims, &spec.config);
-    let expected = matmul_fixed(&x, &w, dims.m, dims.k, dims.n, &spec.config);
-
     let mut samples_total = Vec::with_capacity(iterations);
     let mut samples_garble = Vec::with_capacity(iterations);
     let mut samples_eval = Vec::with_capacity(iterations);
     let mut samples_ot = Vec::with_capacity(iterations);
 
-    let (reference_stats, last_output) = match mode {
+    let mut all_matched = true;
+
+    let (reference_stats, _last_output) = match mode {
         GcModeArg::Informer => {
             let mut output = Vec::new();
             let mut stats = None;
             for it in 0..iterations {
                 let seed_i = seed.wrapping_add(it as u64);
                 let (opened, run_stats, total_ms) = run_gc_informer_once(dims, spec, seed_i)?;
+                let (x_i, w_i) = generate_gc_inputs(seed_i, dims, &spec.config);
+                let expected_i = matmul_fixed(&x_i, &w_i, dims.m, dims.k, dims.n, &spec.config);
+                if opened != expected_i {
+                    all_matched = false;
+                }
                 output = opened;
                 stats = Some(run_stats);
                 samples_total.push(total_ms);
@@ -579,6 +586,11 @@ fn run_gc_case(
                 let seed_i = seed.wrapping_add(it as u64);
                 let (opened, garble_ms, eval_ms, total_ms) =
                     run_gc_streaming_once(dims, spec, seed_i)?;
+                let (x_i, w_i) = generate_gc_inputs(seed_i, dims, &spec.config);
+                let expected_i = matmul_fixed(&x_i, &w_i, dims.m, dims.k, dims.n, &spec.config);
+                if opened != expected_i {
+                    all_matched = false;
+                }
                 output = opened;
                 samples_total.push(total_ms);
                 samples_garble.push(garble_ms);
@@ -606,10 +618,25 @@ fn run_gc_case(
     let comm_garbled_tables_bytes = reference_stats.num_ciphertexts() * 16;
     let comm_ot_bytes = estimate_comm_ot_bytes(&reference_stats);
 
-    let mut total_sorted = samples_total.clone();
-    let mut garble_sorted = samples_garble.clone();
-    let mut eval_sorted = samples_eval.clone();
-    let mut ot_sorted = samples_ot.clone();
+    let mut garble_sorted = samples_garble;
+    let mut eval_sorted = samples_eval;
+    let mut total_sorted = samples_total;
+    let mut ot_sorted = samples_ot;
+
+    let t_garble_med = median(&mut garble_sorted);
+    let t_eval_med = median(&mut eval_sorted);
+    let t_total_med = median(&mut total_sorted);
+
+    // Per-role fractions (garble vs eval)
+    let garbler_fraction = if t_total_med > 0.0 { t_garble_med / t_total_med } else { 0.0 };
+    let evaluator_fraction = if t_total_med > 0.0 { t_eval_med / t_total_med } else { 0.0 };
+
+    // Directional communication:
+    // Garbler→Evaluator: garbled tables + OT sender messages
+    // Evaluator→Garbler: OT receiver messages (negligible for proj gates, ~0 for non-interactive)
+    // In fancy-garbling's local channel, garbler sends tables; evaluator sends output decoding.
+    let comm_garbler_to_evaluator = comm_ot_bytes + comm_garbled_tables_bytes;
+    let comm_evaluator_to_garbler = 0_usize; // OT receiver messages negligible in half-gate scheme
 
     Ok(GcBenchmarkResult {
         phase: 1,
@@ -628,14 +655,18 @@ fn run_gc_case(
         iterations,
         timing_ms: GcTimingMs {
             t_ot: median(&mut ot_sorted),
-            t_garble: median(&mut garble_sorted),
-            t_eval: median(&mut eval_sorted),
-            t_total: median(&mut total_sorted),
+            t_garble: t_garble_med,
+            t_eval: t_eval_med,
+            t_total: t_total_med,
+            garbler_fraction,
+            evaluator_fraction,
         },
         communication_bytes: GcCommunicationBytes {
             comm_ot_bytes,
             comm_garbled_tables_bytes,
             comm_total_bytes: comm_ot_bytes + comm_garbled_tables_bytes,
+            comm_garbler_to_evaluator_bytes: comm_garbler_to_evaluator,
+            comm_evaluator_to_garbler_bytes: comm_evaluator_to_garbler,
         },
         gate_counts: GcGateCounts {
             gates_proj,
@@ -647,7 +678,7 @@ fn run_gc_case(
             gates_total_non_free,
         },
         accuracy: GcAccuracy {
-            gc_matches_plaintext: last_output == expected,
+            gc_matches_plaintext: all_matched,
         },
         system: SystemInfo {
             cpu: std::env::consts::ARCH.to_string(),

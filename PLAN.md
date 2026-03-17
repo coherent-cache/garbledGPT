@@ -2,7 +2,7 @@
 
 ## Context
 
-This project investigates the feasibility of running GPT-2 small inference using garbled circuits (GC) for privacy-preserving machine learning. The **garbler owns the input tokens** and the **evaluator owns the model weights** — enabling private outsourced inference where neither party learns the other's secrets. We build on `fancy-garbling` (Galois Inc / swanky) for the GC backend and use nanoGPT as the architectural reference for GPT-2 small (~124M params, 12 layers, 12 heads, 768 embed dim).
+This project investigates the feasibility of running GPT-2 small inference using garbled circuits (GC) for privacy-preserving machine learning. The **garbler owns the model weights** and the **evaluator owns the input tokens** — enabling private outsourced inference where neither party learns the other's secrets. We build on `fancy-garbling` (Galois Inc / swanky) for the GC backend and use nanoGPT as the architectural reference for GPT-2 small (~124M params, 12 layers, 12 heads, 768 embed dim).
 
 The goal is to quantify the exact overhead (CPU time, memory, communication bytes) and accuracy (vs float32 baseline) of garbled circuit inference, broken down per operation and per layer. Results will be documented in a series of blog posts.
 
@@ -13,21 +13,21 @@ The goal is to quantify the exact overhead (CPU time, memory, communication byte
 **Threat model:** Semi-honest (honest-but-curious) two-party computation.
 
 **Roles:**
-- **Garbler (Client):** Holds secret input tokens. Wants inference output (logits/generated text).
-- **Evaluator (Model Owner):** Holds secret model weights. Provides inference as a service.
+- **Garbler (Model Owner / Server):** Holds secret model weights. Generates garbled tables and streams them to the evaluator.
+- **Evaluator (Client):** Holds secret input tokens. Evaluates the garbled circuit to obtain inference output (logits/generated text).
 - **Public:** Model architecture (layer sizes, structure, hyperparameters).
 
 **Guarantees (provable via Lindell's simulation-based proof of Yao's protocol):**
 
 | Property | What's Protected | Mechanism |
 |----------|-----------------|-----------|
-| Token privacy | Evaluator cannot learn input tokens | Garbler's input wires are random labels; evaluator can't distinguish W^0 from W^1 |
-| Weight privacy | Garbler cannot learn individual weights | OT sender privacy; garbler never sees evaluator's wire labels |
+| Token privacy | Garbler cannot learn evaluator's input tokens | Evaluator's inputs are received via OT; garbler cannot distinguish which wire labels the evaluator holds |
+| Weight privacy | Evaluator cannot learn individual model weights | Garbler's proj gate tables encrypt weight-dependent truth tables; evaluator only sees garbled output |
 | Intermediate privacy | Neither party sees activations, attention scores, etc. | All values stay as garbled wire labels until final output |
-| Access pattern privacy | Evaluator can't infer tokens from computation pattern | GC evaluates ALL gates unconditionally — no branching |
-| Output | Only final logits are revealed (to garbler) | Decoding table published only for output wires |
+| Access pattern privacy | Garbler can't infer tokens from computation pattern | GC evaluates ALL gates unconditionally — no branching on secret values |
+| Output | Only final logits are revealed (to evaluator / client) | Decoding table published only for output wires |
 
-**Key insight for embedding:** The output of `E[i]` is never decoded — it flows as garbled wire labels into LayerNorm. The evaluator cannot reverse-lookup the token because it never sees the actual embedding vector. The garbler cannot learn embedding weights because OT prevents it from seeing the evaluator's labels.
+**Key insight for embedding:** The output of `E[i]` is never decoded — it flows as garbled wire labels into LayerNorm. The garbler (model owner) cannot learn the token index because it never sees which wire labels the evaluator selected via OT. The evaluator (client) cannot learn the embedding weights because they are encrypted inside the garbler's proj gate truth tables.
 
 **Caveat — output leakage:** The final logits do leak information about model weights (model extraction attacks via repeated queries). This is inherent to any inference-as-a-service and is outside the cryptographic protocol's scope. Defenses (rate limiting, differential privacy on outputs) are orthogonal.
 
@@ -75,6 +75,12 @@ garbledGPT/
 │   └── analysis/
 │       ├── compare.py                # Python vs Rust comparison
 │       └── plots.py                  # Charts for blog posts
+│
+├── experiments/                      # Per-phase experiment notebooks + results
+│   ├── shared/                       # Shared plotting helpers, JSON loaders
+│   ├── 00_quantization/              # Phase 0: fixed-point + weight analysis
+│   ├── 01_matmul/                    # Phase 1: matrix multiplication
+│   └── ...                           # Future phases
 │
 ├── scripts/
 │   ├── download_weights.py           # Download GPT-2 weights
@@ -138,21 +144,22 @@ The most critical operation — GPT-2 performs ~72 large matmuls per forward pas
 
 **Files:**
 - `python/garbledgpt/ops/matmul.py` — `matmul_fixed(a, b, frac_bits, total_bits) -> np.ndarray`
-- `rust/crates/garbledgpt-plaintext/src/matmul.rs` — i64 matmul
+- `rust/crates/garbledgpt-core/src/matmul.rs` — i64 plaintext matmul
 - `rust/crates/garbledgpt-gc/src/matmul.rs` — GC matmul using CRT
 
 **GC approach:**
-- Weights are the evaluator's secret inputs → each weight-activation multiply uses a `proj` gate (one per CRT prime)
+- Weights are the garbler's secret inputs — the garbler embeds them into proj gate truth tables (one per CRT prime per weight-activation multiply)
+- The evaluator's secret token activations are received via OT as wire labels
 - Addition of products is **free** in CRT
-- **Deferred rescaling**: accumulate all K products at double precision in CRT, then rescale once via a proj-gate lookup table (`x → floor(x / 2^frac_bits) mod p` per CRT prime)
-- CRT modulus sizing for Q8.8 matmul with K=768: need ~30-bit range → ~10 small primes (2,3,5,7,11,13,17,19,23,29)
+- **Deferred rescaling**: accumulate all K products at double precision in CRT, then rescale once at output decode via `rescale_and_saturate` (identity in circuit — no rescale proj gates)
+- CRT modulus sizing: dynamic via `crt_modulus_for_k(k, total_bits)`. Q8.8 K=768 needs ~40-bit range → 11 odd primes [3,5,7,...,37]. K=3072 needs 12 primes [3,...,41]
 
 **Benchmark dimensions:** (1,768)×(768,768), (1,768)×(768,2304), (1,768)×(768,3072)
 
 **Benchmarks** (full metric suite, key focus areas for this phase):
-- **Timing**: `t_ot` dominates (evaluator inputs all weights via OT). Compare `t_garble` vs `t_eval` to see if garbling or evaluation is the bottleneck. Report `t_total` and all overhead ratios.
-- **Memory**: `mem_evaluator_peak` is critical — evaluator holds wire labels for all K weight elements per output. `mem_wire_labels_peak` tracks live label pressure.
-- **Communication**: `comm_ot_bytes` (weight transfer) vs `comm_garbled_tables_bytes` (proj gates). This phase establishes the per-matmul communication cost that scales to 72 matmuls in full GPT-2.
+- **Timing**: `t_ot` dominates (evaluator inputs all token activations via OT). Compare `t_garble` vs `t_eval` to see if garbling or evaluation is the bottleneck. Report `t_total` and all overhead ratios.
+- **Memory**: `mem_garbler_peak` is critical — garbler embeds all weight values into proj gate truth tables. `mem_wire_labels_peak` tracks live label pressure on the evaluator.
+- **Communication**: `comm_garbled_tables_bytes` (garbler streams weight-dependent proj gates) vs `comm_ot_bytes` (evaluator's token activations). This phase establishes the per-matmul communication cost that scales to 72 matmuls in full GPT-2.
 - **Gates**: `gates_proj` count and `proj_avg_table_size` — each weight-activation multiply is one proj gate per CRT prime.
 - **Accuracy**: `gc_matches_plaintext` must be true. `err_max_abs` measures fixed-point quantization loss only.
 
@@ -162,15 +169,15 @@ The most critical operation — GPT-2 performs ~72 large matmuls per forward pas
 
 ### Phase 2: Embedding Lookup
 
-Garbler has secret token index `i`, evaluator has secret embedding table `E[50257][768]`. Must compute `E[i]` without revealing `i` to evaluator or `E` to garbler. Output stays garbled (never decoded) — flows directly into LayerNorm.
+Evaluator has secret token index `i`, garbler has secret embedding table `E[50257][768]`. Must compute `E[i]` without revealing `i` to garbler or `E` to evaluator. Output stays garbled (never decoded) — flows directly into LayerNorm.
 
 **Files:**
 - `python/garbledgpt/ops/embedding.py` — `embedding_lookup(token_ids, embed_table, pos_table)`
 - `rust/crates/garbledgpt-gc/src/embedding.rs`
 
 **Privacy analysis:**
-- 1-out-of-N OT alone won't work: garbler would learn `E[i]` in the clear (leaks weights)
-- Revealing the output won't work: evaluator could reverse-lookup token from its own table
+- 1-out-of-N OT alone won't work: evaluator would learn `E[i]` in the clear (leaks weights)
+- Revealing the output won't work: garbler could reverse-lookup token from its own embedding table
 - GC solution: output stays as garbled wire labels — neither party ever sees `E[i]`
 
 **GC approaches (ranked by communication cost for V=50257, d=768, b=16 bits):**
@@ -183,18 +190,18 @@ Garbler has secret token index `i`, evaluator has secret embedding table `E[5025
 
 **Implementation plan:**
 1. Start with **proj gate approach** (~590 MB) — directly supported by fancy-garbling
-2. Encode token index as a single wire with modulus ≥50257
-3. For each of 768 embedding dimensions × each CRT prime: one proj gate mapping `index → E[index][dim] mod p`
-4. Positional embedding: same approach with modulus ≥1024 (much cheaper, ~12 MB)
+2. Evaluator's token index is received via OT as a single wire with modulus >=50257
+3. For each of 768 embedding dimensions x each CRT prime: one proj gate where the garbler embeds its embedding table into the truth table, mapping `index -> E[index][dim] mod p`
+4. Positional embedding: same approach with modulus >=1024 (much cheaper, ~12 MB)
 5. Sum token + positional embeddings (free in CRT)
 6. Benchmark, then evaluate if logrow optimization is needed
 
 **Key correctness test:** Same token + same weights → GC output must match plaintext embedding exactly (bit-for-bit in fixed-point). Any mismatch = circuit bug.
 
 **Benchmarks** (full metric suite, key focus areas for this phase):
-- **Timing**: `t_ot` for the entire 50257×768 embedding table transfer. `t_garble` for proj gate generation. Compare total embedding time to matmul time (Phase 1) — embedding is a one-time cost per token.
-- **Memory**: `mem_evaluator_peak` — evaluator must hold wire labels for 50257 table entries during OT. This is the memory high-water mark for the entire model.
-- **Communication**: `comm_ot_bytes` dominates (50257 × 768 × bits_per_entry OTs). `comm_garbled_tables_bytes` for the proj gates (768 × num_crt_primes × 50257 entries).
+- **Timing**: `t_garble` for generating proj gates with 50257-entry truth tables per embedding dimension. `t_ot` for the evaluator's token index. Compare total embedding time to matmul time (Phase 1) — embedding is a one-time cost per token.
+- **Memory**: `mem_garbler_peak` — garbler must construct proj gate truth tables encoding the entire 50257x768 embedding table. This is the memory high-water mark for the garbler.
+- **Communication**: `comm_garbled_tables_bytes` dominates (768 x num_crt_primes proj gates, each with 50257-entry truth tables). `comm_ot_bytes` for the evaluator's token index wire labels.
 - **Gates**: `gates_proj` — 768 × num_crt_primes proj gates, each with 50257-entry truth tables. No AND gates unless using MUX tree.
 
 **Blog:** "Private vocabulary: embedding lookup without revealing the token"
@@ -215,7 +222,7 @@ Garbler has secret token index `i`, evaluator has secret embedding table `E[5025
 - Mean: sum (free in CRT) + `cmul` by fixed-point 1/768
 - Variance: squared differences (garbled muls) + sum (free) + `cmul` by 1/768
 - **rsqrt(var + eps)**: profile the variance distribution from NumPy baseline; if it clusters in a narrow range, use a **lookup table via proj gate**. Fallback: Newton-Raphson iteration (`y_{n+1} = y_n * (3 - x * y_n^2) / 2`, ~6 garbled muls for 3 iterations)
-- Affine: `cmul` by gamma (evaluator's secret) + add beta
+- Affine: `cmul` by gamma (garbler's secret) + add beta
 
 **Benchmarks** (full metric suite, key focus areas for this phase):
 - **Timing**: Isolate `t_garble`/`t_eval` for each sub-operation: mean (free adds + cmul), variance (garbled muls + free adds + cmul), rsqrt (Newton iterations or lookup), affine (cmul + add). This reveals which sub-operation dominates.
@@ -400,7 +407,7 @@ Every phase captures the same metric structure for cross-phase comparison.
 | Metric | Description |
 |--------|-------------|
 | `t_setup` | Circuit generation / garbled table construction (garbler side, before any input) |
-| `t_ot` | Oblivious transfer for evaluator's secret inputs (evaluator's weights) |
+| `t_ot` | Oblivious transfer for evaluator's secret inputs (evaluator's token activations) |
 | `t_garbler_encode` | Garbler encodes its own inputs as wire labels |
 | `t_garble` | Garbling phase — garbler generates and streams garbled gates |
 | `t_eval` | Evaluation phase — evaluator decrypts garbled gates |

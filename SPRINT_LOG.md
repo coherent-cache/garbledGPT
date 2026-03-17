@@ -49,7 +49,6 @@
   - `bench_matmul_gpt2.py` — per-layer accuracy on real GPT-2 weights
   - `bench_quantization.py` — weight distribution analysis, quantization accuracy, element-wise timing
   - `garbledgpt-bench` Rust crate — CLI benchmark binary
-  - `compare.py` — cross-language comparison script
   - Export pipeline verified: `.npy` round-trip test
 - **Key findings**:
   - Q8.8 matmul (1,768,768): max_abs_error=13.9, RMSE=0.51
@@ -79,6 +78,35 @@
 - **Known bug**: `gc_matches_plaintext: false` in benchmark JSON is a reporting bug (seed mismatch per iteration). GC correctness proven by test suite. Fix queued in Sprint 1.4.
 - **Validation**: 39 total tests pass (20 Python + 13 garbledgpt-core + 6 garbledgpt-gc). All previous tests still pass.
 
-### Sprint 1.4 — Status: PENDING
-- **Objective**: Phase report generator script + fix gc_matches_plaintext reporting bug
-- See `AGENTS.md` for full spec
+### Sprint 1.4 — Status: COMPLETED
+- **Objective**: Fix gc_matches_plaintext reporting bug
+- **Completed**: 2026-02-23
+- **Results**:
+  - Fixed `gc_matches_plaintext` bug: expected values now computed from last iteration's seed
+- **Validation**: 39 tests pass, gc_matches_plaintext: true in both modes
+
+### Sprint 1.5 — Status: COMPLETED
+- **Objective**: Fix foundational issues + establish experiment infrastructure
+- **Completed**: 2026-02-26
+- **Results**:
+  - **CRT rescale fix**: Deferred rescale to output closure (identity in circuit). Removed dead code (`mod_inv`, `saturate_i64`).
+  - **Dynamic CRT modulus**: `crt_modulus_for_k(k, total_bits)` selects minimum odd primes per dimension. K=768 Q8.8 → 11 primes (42-bit modulus).
+  - **Non-degenerate tests**: Added `fractional_dummy_crt_matches_plaintext` and `fractional_streaming_matches_plaintext` using `float_to_fixed` values. Updated `informer_gate_count_sanity` formula to `K*N*num_primes` (no rescale gates).
+  - **Role labels**: Garbler = Model Owner (weights), Evaluator = Client (tokens). Updated PLAN.md throughout, added doc comments to `CtrRole` enum.
+  - **Per-role metrics**: Added `garbler_fraction`, `evaluator_fraction`, `comm_garbler_to_evaluator_bytes`, `comm_evaluator_to_garbler_bytes` to benchmark JSON.
+  - **Repo restructure**: Created `experiments/` directory with `shared/` (plotting.py, loader.py), `00_quantization/results/`, `01_matmul/results/`. Deleted old `benchmarks/` directory.
+  - **Experiment notebooks**: `experiments/01_matmul/rust_bench.ipynb` (evcxr kernel) and `experiments/01_matmul/analysis.ipynb` (Python kernel — blog post format).
+  - **Top-level venv**: `.venv` via `uv venv`, registered as Jupyter kernel "garbledGPT (Python 3.11)".
+- **Key findings (Q8.8, dynamic CRT)**:
+  - (1,768,768): 6,488,064 proj gates (11 primes), gc_matches_plaintext: true
+  - (1,768,2304): 19,464,192 proj gates, gc_matches_plaintext: true
+  - (1,768,3072): 25,952,256 proj gates, gc_matches_plaintext: true
+  - (1,3072,768): 28,311,552 proj gates (12 primes), gc_matches_plaintext: true
+  - All 14 GC benchmark runs: gc_matches_plaintext: true
+- **Validation**: 41 tests pass (20 Python + 21 Rust), zero regressions
+- **Post-analysis fixes (2026-03-18)**:
+  - `generate_gc_inputs`: changed from integer multiples to `float_to_fixed(Uniform(-2.0, 2.0))` — benchmarks now use fractional values
+  - `informer_gpt2_dims_reports_gate_count`: changed from `crt_modulus_odd_10_primes()` to `crt_modulus_for_k(k, Q8_8.total_bits)` with fractional inputs
+  - `gc_matches_plaintext`: now checks ALL iterations against plaintext, not just the last
+  - PLAN.md: corrected stale rescale description, CRT modulus docs, crate name reference
+  - Verified: all 41 tests pass, gc_matches_plaintext: true at GPT-2 dims with fractional inputs

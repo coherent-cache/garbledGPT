@@ -4,11 +4,22 @@ use swanky_channel::Channel;
 
 pub type GcResult<T> = swanky_error::Result<T>;
 
+/// Role in the 2PC protocol.
+///
+/// - **Garbler** = Model Owner (Server): holds secret model weights,
+///   generates garbled tables, sends them to the evaluator.
+/// - **Evaluator** = Client: holds secret input tokens,
+///   evaluates the garbled circuit to obtain the output.
+/// - **Dummy** / **Informer**: testing/profiling backends (no real crypto).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CtrRole {
+    /// Model owner (server) — holds weights, generates garbled tables.
     Garbler,
+    /// Client — holds input tokens, evaluates the circuit.
     Evaluator,
+    /// Testing backend — no crypto, direct computation.
     Dummy,
+    /// Profiling backend — counts gates and communication.
     Informer,
 }
 
@@ -100,30 +111,10 @@ where
                 Ok(CrtBundle::new(ws))
             }),
             mul: Box::new(|b, x, y, channel| b.crt_mul(x, y, channel)),
-            rescale: Box::new(move |b, x, channel| {
-                let ws = x
-                    .wires()
-                    .iter()
-                    .map(|wire| {
-                        let q = wire.modulus();
-                        let scale_mod_q = ((1_u128 << frac_bits) % q as u128) as u16;
-                        let inv = mod_inv(scale_mod_q, q)
-                            .expect("scale must be invertible modulo each CRT prime");
-                        let table = (0..q)
-                            .map(|xr| ((xr as u32 * inv as u32) % q as u32) as u16)
-                            .collect::<Vec<_>>();
-                        if matches!(role, CtrRole::Evaluator) {
-                            b.proj(wire, q, None, channel)
-                        } else {
-                            b.proj(wire, q, Some(table), channel)
-                        }
-                    })
-                    .collect::<GcResult<Vec<W>>>()?;
-                Ok(CrtBundle::new(ws))
-            }),
+            rescale: Box::new(|_, x, _| Ok(x.clone())),
             output: Box::new(move |b, x, channel| {
                 Ok(b.crt_output(x, channel)?
-                    .map(|v| saturate_i64(mod_q_to_i64(v, modulus), total_bits)))
+                    .map(|v| rescale_and_saturate(mod_q_to_i64(v, modulus), frac_bits, total_bits)))
             }),
         }
     }
@@ -134,7 +125,7 @@ where
     W: Clone + fancy_garbling::HasModulus,
     F: Fancy<Item = W> + FancyArithmetic<Item = W> + CrtGadgets<Item = W>,
 {
-    pub fn crt_evaluator(modulus: u128, _frac_bits: u32, total_bits: u32) -> Self {
+    pub fn crt_evaluator(modulus: u128, frac_bits: u32, total_bits: u32) -> Self {
         Self {
             enc: Box::new(move |b, v, channel| {
                 b.crt_constant_bundle(i64_to_mod_q(v, modulus), modulus, channel)
@@ -162,17 +153,10 @@ where
                 Ok(CrtBundle::new(ws))
             }),
             mul: Box::new(|b, x, y, channel| b.crt_mul(x, y, channel)),
-            rescale: Box::new(move |b, x, channel| {
-                let ws = x
-                    .wires()
-                    .iter()
-                    .map(|wire| b.proj(wire, wire.modulus(), None, channel))
-                    .collect::<GcResult<Vec<W>>>()?;
-                Ok(CrtBundle::new(ws))
-            }),
+            rescale: Box::new(|_, x, _| Ok(x.clone())),
             output: Box::new(move |b, x, channel| {
                 Ok(b.crt_output(x, channel)?
-                    .map(|v| saturate_i64(mod_q_to_i64(v, modulus), total_bits)))
+                    .map(|v| rescale_and_saturate(mod_q_to_i64(v, modulus), frac_bits, total_bits)))
             }),
         }
     }
@@ -200,31 +184,36 @@ pub fn crt_modulus_odd_10_primes() -> u128 {
         .product::<u128>()
 }
 
+/// Select CRT modulus dynamically based on inner dimension `k` and `total_bits`.
+///
+/// The modulus must exceed `2 * k * max_val^2` where `max_val = (1 << (total_bits-1)) - 1`.
+/// This ensures the dot-product accumulator never wraps modulo M.
+/// Returns the product of the smallest consecutive odd primes [3, 5, 7, ...] whose
+/// product exceeds the target.
+pub fn crt_modulus_for_k(k: usize, total_bits: u32) -> u128 {
+    let max_val = (1_u128 << (total_bits - 1)) - 1;
+    let target = 2 * (k as u128) * max_val * max_val;
+
+    const ODD_PRIMES: [u128; 20] = [
+        3, 5, 7, 11, 13, 17, 19, 23, 29, 31,
+        37, 41, 43, 47, 53, 59, 61, 67, 71, 73,
+    ];
+
+    let mut product: u128 = 1;
+    for &p in &ODD_PRIMES {
+        product = product.checked_mul(p).expect("CRT modulus overflow");
+        if product > target {
+            return product;
+        }
+    }
+    panic!(
+        "crt_modulus_for_k: need more primes for k={}, total_bits={} (target={})",
+        k, total_bits, target
+    );
+}
+
 fn mod_u16(value: i64, q: u16) -> u16 {
     i64_to_mod_q(value, q as u128) as u16
-}
-
-fn mod_inv(a: u16, m: u16) -> Option<u16> {
-    let (mut t, mut new_t) = (0_i64, 1_i64);
-    let (mut r, mut new_r) = (m as i64, a as i64);
-    while new_r != 0 {
-        let q = r / new_r;
-        (t, new_t) = (new_t, t - q * new_t);
-        (r, new_r) = (new_r, r - q * new_r);
-    }
-    if r != 1 {
-        return None;
-    }
-    if t < 0 {
-        t += m as i64;
-    }
-    Some(t as u16)
-}
-
-fn saturate_i64(v: i64, total_bits: u32) -> i64 {
-    let max_fixed = (1_i64 << (total_bits - 1)) - 1;
-    let min_fixed = -(1_i64 << (total_bits - 1));
-    v.clamp(min_fixed, max_fixed)
 }
 
 fn rescale_and_saturate(acc: i64, frac_bits: u32, total_bits: u32) -> i64 {
