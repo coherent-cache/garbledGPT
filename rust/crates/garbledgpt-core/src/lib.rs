@@ -1,2 +1,9 @@
+pub mod attention;
+pub mod embedding;
+pub mod feedforward;
 pub mod fixed_point;
+pub mod gelu;
+pub mod layernorm;
 pub mod matmul;
+pub mod model;
+pub mod softmax;
