@@ -1,0 +1,114 @@
+{
+  "projections": {
+    "Q8.8 (16-bit), seq_len=1": {
+      "seq_len": 1,
+      "total_bits": 16,
+      "num_primes_d": 11,
+      "num_primes_mlp": 12,
+      "num_primes_head": 11,
+      "per_block": {
+        "layernorm": 33990,
+        "attention_matmul": 25969152,
+        "softmax": 0,
+        "gelu": 101376,
+        "feedforward_matmul": 54263808,
+        "total": 80368326
+      },
+      "one_time": {
+        "token_embedding_proj": 8448,
+        "token_embedding_comm_bytes": 6793138176,
+        "pos_embedding_proj": 8448,
+        "pos_embedding_comm_bytes": 138412032,
+        "output_projection": 424571136
+      },
+      "totals": {
+        "total_proj_gates": 1389007944,
+        "total_comm_bytes": 29155406976,
+        "total_comm_gb": 29.155406976
+      }
+    },
+    "Q8.8 (16-bit), seq_len=4": {
+      "seq_len": 4,
+      "total_bits": 16,
+      "num_primes_d": 11,
+      "num_primes_mlp": 12,
+      "num_primes_head": 11,
+      "per_block": {
+        "layernorm": 33990,
+        "attention_matmul": 104079360,
+        "softmax": 11616,
+        "gelu": 405504,
+        "feedforward_matmul": 217055232,
+        "total": 321585702
+      },
+      "one_time": {
+        "token_embedding_proj": 8448,
+        "token_embedding_comm_bytes": 6793138176,
+        "pos_embedding_proj": 8448,
+        "pos_embedding_comm_bytes": 138412032,
+        "output_projection": 1698284544
+      },
+      "totals": {
+        "total_proj_gates": 5557329864,
+        "total_comm_bytes": 95848557696,
+        "total_comm_gb": 95.848557696
+      }
+    },
+    "Q8.8 (16-bit), seq_len=64": {
+      "seq_len": 64,
+      "total_bits": 16,
+      "num_primes_d": 11,
+      "num_primes_mlp": 12,
+      "num_primes_head": 11,
+      "per_block": {
+        "layernorm": 33990,
+        "attention_matmul": 1730150400,
+        "softmax": 2213376,
+        "gelu": 6488064,
+        "feedforward_matmul": 3472883712,
+        "total": 5211769542
+      },
+      "one_time": {
+        "token_embedding_proj": 8448,
+        "token_embedding_comm_bytes": 6793138176,
+        "pos_embedding_proj": 8448,
+        "pos_embedding_comm_bytes": 138412032,
+        "output_projection": 27172552704
+      },
+      "totals": {
+        "total_proj_gates": 89713804104,
+        "total_comm_bytes": 1442352145536,
+        "total_comm_gb": 1442.352145536
+      }
+    },
+    "Q16.16 (32-bit), seq_len=1": {
+      "seq_len": 1,
+      "total_bits": 32,
+      "num_primes_d": 17,
+      "num_primes_mlp": 17,
+      "num_primes_head": 16,
+      "per_block": {
+        "layernorm": 52530,
+        "attention_matmul": 40132608,
+        "softmax": 0,
+        "gelu": 156672,
+        "feedforward_matmul": 80216064,
+        "total": 120557874
+      },
+      "one_time": {
+        "token_embedding_proj": 13056,
+        "token_embedding_comm_bytes": 10498486272,
+        "pos_embedding_proj": 13056,
+        "pos_embedding_comm_bytes": 213909504,
+        "output_projection": 656155392
+      },
+      "totals": {
+        "total_proj_gates": 2102875992,
+        "total_comm_bytes": 44357993856,
+        "total_comm_gb": 44.357993856
+      }
+    }
+  },
+  "timing_us_per_gate": 5.3,
+  "timestamp": "2026-03-18T04:35:35Z"
+}
