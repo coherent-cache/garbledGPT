@@ -110,3 +110,31 @@
   - `gc_matches_plaintext`: now checks ALL iterations against plaintext, not just the last
   - PLAN.md: corrected stale rescale description, CRT modulus docs, crate name reference
   - Verified: all 41 tests pass, gc_matches_plaintext: true at GPT-2 dims with fractional inputs
+
+## Phase 2-10: Complete GPT-2 Implementation
+
+### Sprint 2.0 — Status: COMPLETED
+- **Objective**: Build complete fixed-point GPT-2 forward pass + GC cost projection for all operations
+- **Completed**: 2026-03-18
+- **Results**:
+  - **Python plaintext pipeline**: All GPT-2 ops (embedding, layernorm, gelu, softmax, attention, feedforward)
+  - **Python model.py**: GPT2Fixed class with from_pretrained(), forward(), generate() — loads real GPT-2 weights, produces logits, generates tokens
+  - **Rust plaintext pipeline**: All ops mirrored in garbledgpt-core (embedding, layernorm, gelu, softmax, attention, feedforward, model)
+  - **GC operations**: Polynomial GELU, Newton-Raphson rsqrt (LayerNorm), Taylor exp + Newton reciprocal (Softmax) using TransformerOps closures
+  - **Full model cost projection**: GPT2Projection struct computes per-operation and total gate counts at any seq_len/precision
+  - **Comprehensive analysis**: scripts/full_analysis.py with gate counts, communication, timing, accuracy
+- **Key findings (Q8.8, seq_len=1, single token)**:
+  - Total: 1,389,007,944 proj gates per forward pass
+  - Communication: 29.2 GB per token
+  - Breakdown: FF matmuls 46.9%, Output proj 30.6%, Attn matmuls 22.4%, GELU <0.1%, LayerNorm <0.01%
+  - Estimated time: ~2.0 hours per token (~7.4M× overhead vs plaintext)
+  - Non-linear functions (GELU, LayerNorm, Softmax) are negligible vs matmul
+- **Accuracy findings**:
+  - Q16.16: Block 0-1 match HuggingFace closely (err<0.01), diverges from block 2 (err=1.44), final err=7.35
+  - Q8.8: Saturates by block 1 (2 values clipped), err grows to 0.96 by block 10
+  - No saturation at Q16.16 — sufficient range but insufficient precision for 12 layers
+- **Validation**: 76 tests passing (37 Python + 36 Rust + 3 bench), zero regressions
+  - Python: 20 existing + 11 ops + 6 model = 37
+  - Rust core: 20 tests (11 existing + 9 new ops)
+  - Rust GC: 16 tests (7 existing + 9 new GC ops + projection)
+  - Rust bench: 3 tests
