@@ -88,9 +88,33 @@ def gpt2_projection(seq_len: int, total_bits: int) -> dict:
 
     total_proj = total_blocks + embed_proj + pos_proj + output_proj
 
-    # Communication estimate
-    block_comm = per_block * 16  # ~16 bytes per proj gate on average
-    total_comm = embed_comm + pos_comm + n_layers * block_comm + output_proj * 16
+    # Communication estimate: each proj gate sends q ciphertexts × 16 bytes,
+    # where q is the CRT prime modulus. Average bytes per proj gate =
+    # avg(primes_used) × 16 bytes.
+    ODD_PRIMES = [3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73]
+    def avg_comm_per_gate(np_count):
+        s = sum(ODD_PRIMES[:np_count])
+        return (s * 16) // np_count  # avg bytes per proj gate
+
+    bpg_d = avg_comm_per_gate(np_d)
+    bpg_mlp = avg_comm_per_gate(np_mlp)
+    bpg_head = avg_comm_per_gate(np_head)
+
+    attn_comm = (qkv_proj * np_d * bpg_d
+                 + score_proj * np_head * bpg_head
+                 + value_proj * np_head * bpg_head
+                 + out_proj * np_d * bpg_d)
+    ff_comm = ff_expand * np_d * bpg_d + ff_project * np_mlp * bpg_mlp
+    ln_comm_block = ln_per_block * bpg_d  # ln_per_block already includes np_d
+    gelu_comm_block = gelu_per_block * bpg_d
+    if L <= 1:
+        softmax_comm_block = 0
+    else:
+        softmax_comm_block = softmax_per_block * bpg_d
+
+    block_comm = attn_comm + ff_comm + ln_comm_block + gelu_comm_block + softmax_comm_block
+    output_comm = output_proj * np_d * bpg_d
+    total_comm = embed_comm + pos_comm + n_layers * block_comm + output_comm
 
     return {
         "seq_len": L,

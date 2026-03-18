@@ -1,6 +1,10 @@
+pub mod attention;
+pub mod block;
+pub mod feedforward;
 pub mod gelu;
 pub mod layernorm;
 pub mod matmul;
+pub mod model;
 pub mod nonlinear;
 pub mod ops;
 pub mod projection;

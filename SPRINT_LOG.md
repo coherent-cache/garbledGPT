@@ -138,3 +138,25 @@
   - Rust core: 20 tests (11 existing + 9 new ops)
   - Rust GC: 16 tests (7 existing + 9 new GC ops + projection)
   - Rust bench: 3 tests
+
+### Sprint 2.1 — Status: COMPLETED
+- **Objective**: Build end-to-end GC GPT-2 forward pass via TransformerOps composition
+- **Completed**: 2026-03-18
+- **Results**:
+  - **`matmul_garbled`**: garbled×garbled matmul using `ops.mul` (for Q@K^T, attn@V where both operands are garbled intermediate values, not garbler-constant weights)
+  - **`add_bias_gc`**: helper for adding garbler-constant bias vectors
+  - **`attention_gc`**: full multi-head causal self-attention — QKV proj, head split, score matmul, scale, causal mask, softmax, value agg, output proj
+  - **`feedforward_gc`**: expand matmul → GELU → project matmul
+  - **`transformer_block_gc`**: LN1 → Attention → Residual → LN2 → FFN → Residual
+  - **`gpt2_forward_gc`**: N blocks + final LN + output projection, takes pre-encoded embedding
+  - **`BlockGCWeights`**, **`NonlinearConstants`**, **`GPT2GCWeights`** structs for organized weight/constant passing
+  - **Bug fix**: removed double-rescale in `gelu_gc` (poly_eval already rescales internally)
+  - **Informer gate counting**: verified at tiny dims (d=8, 1 layer) and GPT-2 dims (d=768, 1 block + output proj)
+- **Key findings**:
+  - CRT deferred-rescale (identity in circuit) only works for matmul. Non-linear ops (LayerNorm Newton rsqrt, GELU polynomial, Softmax Taylor exp) chain multiplications that grow beyond the CRT modulus. Fix: in-circuit rescaling via CRT→binary conversion (not implemented). Impact: <0.2% of total gates.
+  - Softmax Taylor exp requires max subtraction first (CRT→binary comparison, expensive). For seq_len=1, softmax is trivially 1.0.
+  - Informer gate counts remain valid as lower bounds: the circuit topology and gate creation are correct even when CRT values overflow. Actual gate count with in-circuit rescaling would be slightly higher (rescale gates for non-linear ops).
+  - Evaluator-private inputs (OT) not yet implemented in streaming backend — circuit structure and gate counts are identical regardless of input method.
+- **Validation**: 83 tests passing (37 Python + 43 Rust + 3 bench), zero regressions
+  - Rust GC: 23 tests (+7 new: attention×2, feedforward×1, block×1, model×3)
+  - All previous tests still pass

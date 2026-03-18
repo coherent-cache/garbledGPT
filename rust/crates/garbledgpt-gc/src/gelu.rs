@@ -23,9 +23,9 @@ pub fn gelu_gc<B, T: Clone>(
 ) -> GcResult<Vec<T>> {
     let mut out = Vec::with_capacity(x.len());
     for xi in x {
+        // poly_eval already rescales after each Horner step — do NOT rescale again
         let result = poly_eval(ops, b, xi, coeffs_fixed, channel)?;
-        let rescaled = (ops.rescale)(b, &result, channel)?;
-        out.push(rescaled);
+        out.push(result);
     }
     Ok(out)
 }

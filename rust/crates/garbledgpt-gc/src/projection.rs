@@ -116,10 +116,39 @@ impl GPT2Projection {
             + n_layers * per_block_proj
             + output_proj_proj_gates;
 
-        // Communication estimate: ~16 bytes per proj gate (average truth table entry)
-        // For embedding: table size = vocab_size, much larger
-        let block_comm = per_block_proj * 16;
-        let total_comm = embedding_comm + pos_comm + n_layers * block_comm + output_proj_proj_gates * 16;
+        // Communication estimate: each proj gate sends a truth table of size q
+        // (the CRT prime modulus) × 16 bytes per entry. Average bytes per proj gate =
+        // avg(primes) × 16. For primes [3..37] (11 primes): sum=195, avg≈17.7 → ~283 bytes/gate.
+        // For primes [3..41] (12 primes): sum=236, avg≈19.7 → ~315 bytes/gate.
+        fn avg_comm_per_proj_gate(num_primes: usize) -> usize {
+            const ODD_PRIMES: [usize; 20] = [
+                3, 5, 7, 11, 13, 17, 19, 23, 29, 31,
+                37, 41, 43, 47, 53, 59, 61, 67, 71, 73,
+            ];
+            let sum: usize = ODD_PRIMES[..num_primes].iter().sum();
+            // Each proj gate for prime p sends p × 16 bytes.
+            // Total for one CRT multiply = sum(primes) × 16.
+            // Per proj gate average = sum / num_primes × 16.
+            (sum * 16) / num_primes
+        }
+        let bytes_per_gate_d = avg_comm_per_proj_gate(num_primes_d);
+        let bytes_per_gate_mlp = avg_comm_per_proj_gate(num_primes_mlp);
+        let bytes_per_gate_head = avg_comm_per_proj_gate(num_primes_head);
+
+        // Per-block communication
+        let attn_comm = qkv_proj * num_primes_d * bytes_per_gate_d
+            + score_proj * num_primes_head * bytes_per_gate_head
+            + value_proj * num_primes_head * bytes_per_gate_head
+            + out_proj * num_primes_d * bytes_per_gate_d;
+        let ln_comm = layernorm_muls_per_block * num_primes_d * bytes_per_gate_d;
+        let sm_comm = softmax_muls * num_primes_d * bytes_per_gate_d;
+        let gelu_comm = gelu_muls * num_primes_d * bytes_per_gate_d;
+        let ff_comm = ff_expand_proj * num_primes_d * bytes_per_gate_d
+            + ff_project_proj * num_primes_mlp * bytes_per_gate_mlp;
+        let block_comm = attn_comm + ln_comm + sm_comm + gelu_comm + ff_comm;
+
+        let output_comm = output_proj_proj_gates * bytes_per_gate_d;
+        let total_comm = embedding_comm + pos_comm + n_layers * block_comm + output_comm;
 
         Self {
             seq_len,

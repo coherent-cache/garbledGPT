@@ -31,6 +31,70 @@ where
     Ok(out)
 }
 
+/// Garbled × garbled matrix multiplication.
+/// Both inputs are garbled wire bundles. Uses `ops.mul` (not `ops.proj`).
+/// Used for Q@K^T and attn_weights@V in attention, where both operands
+/// are intermediate garbled values rather than garbler-constant weights.
+///
+/// x: (m*k), y: (k*n), output: (m*n). Deferred rescale after accumulation.
+pub fn matmul_garbled<B, T>(
+    ops: &TransformerOps<B, T>,
+    b: &mut B,
+    x: &[T],
+    y: &[T],
+    m: usize,
+    k: usize,
+    n: usize,
+    channel: &mut Channel,
+) -> GcResult<Vec<T>>
+where
+    T: Clone,
+{
+    assert_eq!(x.len(), m * k, "x must have m*k elements");
+    assert_eq!(y.len(), k * n, "y must have k*n elements");
+
+    let mut out = Vec::with_capacity(m * n);
+    for i in 0..m {
+        for j in 0..n {
+            let mut acc = (ops.enc)(b, 0, channel)?;
+            for kk in 0..k {
+                let prod = (ops.mul)(b, &x[i * k + kk], &y[kk * n + j], channel)?;
+                acc = (ops.add)(b, &acc, &prod, channel)?;
+            }
+            out.push((ops.rescale)(b, &acc, channel)?);
+        }
+    }
+    Ok(out)
+}
+
+/// Add a bias vector to each row of a (L*d) garbled matrix.
+/// bias_vals are garbler constants (encoded via ops.enc — see privacy note below).
+///
+/// NOTE: In a privacy-complete implementation, bias_vals are garbler-secret
+/// model weights and should be encoded via garbler_input (OT). For the current
+/// Informer/Dummy/plaintext backends this is functionally correct, and the gate
+/// cost difference is zero (bias addition uses free CRT adds, not proj gates).
+pub fn add_bias_gc<B, T: Clone>(
+    ops: &TransformerOps<B, T>,
+    b: &mut B,
+    x: &[T],
+    bias_vals: &[i64],
+    l: usize,
+    d: usize,
+    channel: &mut Channel,
+) -> GcResult<Vec<T>> {
+    assert_eq!(x.len(), l * d);
+    assert_eq!(bias_vals.len(), d);
+    let mut out = Vec::with_capacity(l * d);
+    for i in 0..l {
+        for j in 0..d {
+            let bias = (ops.enc)(b, bias_vals[j], channel)?;
+            out.push((ops.add)(b, &x[i * d + j], &bias, channel)?);
+        }
+    }
+    Ok(out)
+}
+
 pub fn reveal_outputs<B, T>(
     ops: &TransformerOps<B, T>,
     b: &mut B,
