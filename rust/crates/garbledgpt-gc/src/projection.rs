@@ -99,8 +99,8 @@ impl GPT2Projection {
         let feedforward_proj_gates = ff_expand_proj * num_primes_d
             + ff_project_proj * num_primes_mlp;
 
-        // GELU: 3072 elements × 3 muls (degree-3 Horner) per position
-        let gelu_muls = seq_len * mlp_dim * 3;
+        // GELU: 3072 elements × 2 muls (degree-2 minimax Horner) per position
+        let gelu_muls = seq_len * mlp_dim * 2;
 
         // === Output projection (final) ===
         // (L, 768) @ (768, 50257) — but inner dim = 768

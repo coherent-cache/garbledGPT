@@ -806,7 +806,7 @@ fn run_gc_ops(args: &GcOpsArgs) -> Result<Vec<OpGateCount>, String> {
     {
         let n = 3072;
         let x: Vec<i64> = (0..n).map(|_| float_to_fixed(dist.sample(&mut rng), cfg)).collect();
-        let coeffs = [float_to_fixed(0.0, cfg), float_to_fixed(0.5, cfg), float_to_fixed(0.0, cfg), float_to_fixed(0.044, cfg)];
+        let coeffs = [float_to_fixed(0.1483, cfg), float_to_fixed(0.5, cfg), float_to_fixed(0.1663, cfg)];
         let modulus = crt_modulus_for_k(1, cfg.total_bits);
         let started = Instant::now();
         let stats = swanky_channel::Channel::with(std::io::empty(), |ch| {
@@ -869,7 +869,7 @@ fn run_gc_ops(args: &GcOpsArgs) -> Result<Vec<OpGateCount>, String> {
         let b_fc = vec![0_i64; mlp_dim];
         let w_proj: Vec<Option<i64>> = (0..mlp_dim * d).map(|_| Some(float_to_fixed(dist.sample(&mut rng), cfg))).collect();
         let b_proj = vec![0_i64; d];
-        let gelu_coeffs = [float_to_fixed(0.0, cfg), float_to_fixed(0.5, cfg), float_to_fixed(0.0, cfg), float_to_fixed(0.044, cfg)];
+        let gelu_coeffs = [float_to_fixed(0.1483, cfg), float_to_fixed(0.5, cfg), float_to_fixed(0.1663, cfg)];
         let modulus = crt_modulus_for_k(mlp_dim, cfg.total_bits);
         let started = Instant::now();
         let stats = swanky_channel::Channel::with(std::io::empty(), |ch| {
@@ -896,10 +896,9 @@ fn run_poly_accuracy() -> serde_json::Value {
 
     // === GELU polynomial accuracy ===
     let gelu_coeffs = [
-        float_to_fixed(0.0, &cfg),
+        float_to_fixed(0.1483, &cfg),
         float_to_fixed(0.5, &cfg),
-        float_to_fixed(0.0, &cfg),
-        float_to_fixed(0.044, &cfg),
+        float_to_fixed(0.1663, &cfg),
     ];
     let mut gelu_samples = Vec::new();
     for i in 0..201 {
@@ -976,8 +975,8 @@ fn run_poly_accuracy() -> serde_json::Value {
     serde_json::json!({
         "precision": "Q16.16",
         "gelu": {
-            "polynomial": "0.044*x^3 + 0.5*x",
-            "degree": 3,
+            "polynomial": "0.1483 + 0.5*x + 0.1663*x^2",
+            "degree": 2,
             "range": [-3.0, 3.0],
             "max_abs_error": gelu_max_err,
             "rmse": gelu_rmse,
@@ -1105,7 +1104,7 @@ fn main() -> Result<(), String> {
                 let rsqrt = &results["rsqrt_newton"];
                 let exp = &results["taylor_exp"];
                 println!("=== Polynomial Accuracy (Q16.16) ===");
-                println!("GELU (degree-3):  max_err={:.6}, RMSE={:.6}",
+                println!("GELU (degree-2 minimax):  max_err={:.6}, RMSE={:.6}",
                     gelu["max_abs_error"], gelu["rmse"]);
                 println!("Newton rsqrt (3 iters): max_err={:.6}, RMSE={:.6}",
                     rsqrt["max_abs_error"], rsqrt["rmse"]);

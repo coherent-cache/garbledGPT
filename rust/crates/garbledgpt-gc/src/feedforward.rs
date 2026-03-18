@@ -2,12 +2,12 @@
 //!
 //! FFN(x) = project(GELU(expand(x)))
 //!   expand: (L, D) @ (D, 4D) + bias → (L, 4D)
-//!   GELU:   degree-3 polynomial per element → (L, 4D)
+//!   GELU:   degree-2 minimax polynomial per element → (L, 4D)
 //!   project: (L, 4D) @ (4D, D) + bias → (L, D)
 //!
 //! Gate costs per block (D=768):
 //! - Expand matmul: L × D × 4D × num_primes_d proj gates
-//! - GELU: L × 4D × 3 × num_primes_d mul gates (degree-3 Horner)
+//! - GELU: L × 4D × 2 × num_primes_d mul gates (degree-2 minimax Horner)
 //! - Project matmul: L × 4D × D × num_primes_mlp proj gates
 //!   (num_primes_mlp may differ from num_primes_d because inner dim = 4D = 3072)
 
@@ -90,10 +90,9 @@ mod tests {
         let b_proj = vec![0_i64; d];
 
         let gelu_coeffs = [
-            float_to_fixed(0.0, &cfg),
+            float_to_fixed(0.1483, &cfg),
             float_to_fixed(0.5, &cfg),
-            float_to_fixed(0.0, &cfg),
-            float_to_fixed(0.044, &cfg),
+            float_to_fixed(0.1663, &cfg),
         ];
 
         let out = Channel::with(std::io::empty(), |ch| {
@@ -135,13 +134,12 @@ mod tests {
             .collect();
         let b_proj = vec![0_i64; d];
 
-        // GELU coefficients: degree-3 polynomial [c0, c1, c2, c3]
-        // GELU(x) ≈ 0 + 0.5x + 0*x^2 + 0.044*x^3
+        // GELU coefficients: degree-2 minimax polynomial [c0, c1, c2]
+        // GELU(x) ≈ 0.1483 + 0.5*x + 0.1663*x^2
         let gelu_coeffs = [
-            float_to_fixed(0.0, &cfg),
+            float_to_fixed(0.1483, &cfg),
             float_to_fixed(0.5, &cfg),
-            float_to_fixed(0.0, &cfg),
-            float_to_fixed(0.044, &cfg),
+            float_to_fixed(0.1663, &cfg),
         ];
 
         let out = Channel::with(std::io::empty(), |ch| {

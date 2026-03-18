@@ -144,10 +144,9 @@ mod tests {
             half: float_to_fixed(0.5, cfg),
             rsqrt_iters: 3,
             gelu_coeffs: vec![
-                float_to_fixed(0.0, cfg),
+                float_to_fixed(0.1483, cfg),
                 float_to_fixed(0.5, cfg),
-                float_to_fixed(0.0, cfg),
-                float_to_fixed(0.044, cfg),
+                float_to_fixed(0.1663, cfg),
             ],
             inv_sqrt_head_dim: float_to_fixed(1.0 / (head_dim as f64).sqrt(), cfg),
             exp_coeffs: vec![
@@ -308,10 +307,9 @@ mod tests {
             half: float_to_fixed(0.5, cfg_ref),
             rsqrt_iters: 3,
             gelu_coeffs: vec![
-                float_to_fixed(0.0, cfg_ref),
+                float_to_fixed(0.1483, cfg_ref),
                 float_to_fixed(0.5, cfg_ref),
-                float_to_fixed(0.0, cfg_ref),
-                float_to_fixed(0.044, cfg_ref),
+                float_to_fixed(0.1663, cfg_ref),
             ],
             inv_sqrt_head_dim: float_to_fixed(1.0 / (head_dim as f64).sqrt(), cfg_ref),
             exp_coeffs: vec![
@@ -422,10 +420,9 @@ mod tests {
             half: float_to_fixed(0.5, cfg_ref),
             rsqrt_iters: 3,
             gelu_coeffs: vec![
-                float_to_fixed(0.0, cfg_ref),
+                float_to_fixed(0.1483, cfg_ref),
                 float_to_fixed(0.5, cfg_ref),
-                float_to_fixed(0.0, cfg_ref),
-                float_to_fixed(0.044, cfg_ref),
+                float_to_fixed(0.1663, cfg_ref),
             ],
             inv_sqrt_head_dim: float_to_fixed(1.0 / (head_dim as f64).sqrt(), cfg_ref),
             exp_coeffs: vec![

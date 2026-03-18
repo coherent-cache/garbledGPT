@@ -70,8 +70,8 @@ def gpt2_projection(seq_len: int, total_bits: int) -> dict:
     ff_project = L * mlp_dim * d * np_mlp
     ff_per_block = ff_expand + ff_project
 
-    # GELU: 3 muls per element (degree-3 Horner), 3072 elements per position
-    gelu_per_block = L * mlp_dim * 3 * np_d
+    # GELU: 2 muls per element (degree-2 minimax Horner), 3072 elements per position
+    gelu_per_block = L * mlp_dim * 2 * np_d
 
     per_block = ln_per_block + attn_matmul_per_block + softmax_per_block + ff_per_block + gelu_per_block
     total_blocks = n_layers * per_block

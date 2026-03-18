@@ -78,26 +78,30 @@ pub fn attention_gc<B, T: Clone>(
             }
         }
 
-        // 4. Scores: Q_h @ K_h^T = (L, head_dim) @ (head_dim, L) = (L, L)
-        // Transpose K_h from (L, head_dim) to (head_dim, L)
-        let mut k_h_t = Vec::with_capacity(head_dim * l);
-        for k in 0..head_dim {
-            for i in 0..l {
-                k_h_t.push(k_h[i * head_dim + k].clone());
+        // L=1 optimization: Q@K^T produces a scalar, softmax is trivially 1.0,
+        // and attn_weights @ V = 1.0 * V = V. Skip score matmul, scaling,
+        // masking, softmax, and value aggregation entirely.
+        let values = if l == 1 {
+            // For single token, attention output per head = V_h directly
+            v_h
+        } else {
+            // 4. Scores: Q_h @ K_h^T = (L, head_dim) @ (head_dim, L) = (L, L)
+            let mut k_h_t = Vec::with_capacity(head_dim * l);
+            for k in 0..head_dim {
+                for i in 0..l {
+                    k_h_t.push(k_h[i * head_dim + k].clone());
+                }
             }
-        }
-        let scores = matmul_garbled(ops, b, &q_h, &k_h_t, l, head_dim, l, channel)?;
+            let scores = matmul_garbled(ops, b, &q_h, &k_h_t, l, head_dim, l, channel)?;
 
-        // 5. Scale by 1/sqrt(head_dim) — public constant, cmul + rescale
-        let mut scores_scaled = Vec::with_capacity(l * l);
-        for s in &scores {
-            let scaled = (ops.cmul)(b, s, inv_sqrt_head_dim, channel)?;
-            scores_scaled.push((ops.rescale)(b, &scaled, channel)?);
-        }
+            // 5. Scale by 1/sqrt(head_dim)
+            let mut scores_scaled = Vec::with_capacity(l * l);
+            for s in &scores {
+                let scaled = (ops.cmul)(b, s, inv_sqrt_head_dim, channel)?;
+                scores_scaled.push((ops.rescale)(b, &scaled, channel)?);
+            }
 
-        // 6. Causal mask: add large negative value to future positions (j > i)
-        // Mask pattern is public (positions are known), so this is free adds
-        if l > 1 {
+            // 6. Causal mask
             for i in 0..l {
                 for j in (i + 1)..l {
                     let mask = (ops.enc)(b, causal_mask_val, channel)?;
@@ -105,14 +109,9 @@ pub fn attention_gc<B, T: Clone>(
                     scores_scaled[i * l + j] = masked;
                 }
             }
-        }
 
-        // 7. Softmax per row
-        let mut attn_weights = Vec::with_capacity(l * l);
-        if l == 1 {
-            // Single position: softmax is trivially 1.0
-            attn_weights.push((ops.enc)(b, two_fixed / 2, channel)?);
-        } else {
+            // 7. Softmax per row
+            let mut attn_weights = Vec::with_capacity(l * l);
             for i in 0..l {
                 let row = &scores_scaled[i * l..(i + 1) * l];
                 let sm = softmax_gc(
@@ -121,10 +120,10 @@ pub fn attention_gc<B, T: Clone>(
                 )?;
                 attn_weights.extend(sm);
             }
-        }
 
-        // 8. Value aggregation: attn_weights @ V_h = (L, L) @ (L, head_dim) = (L, head_dim)
-        let values = matmul_garbled(ops, b, &attn_weights, &v_h, l, l, head_dim, channel)?;
+            // 8. Value aggregation: attn_weights @ V_h
+            matmul_garbled(ops, b, &attn_weights, &v_h, l, l, head_dim, channel)?
+        };
 
         // 9. Copy into concat output at the correct head offset
         for i in 0..l {

@@ -1,8 +1,12 @@
 //! GC GELU using polynomial approximation via TransformerOps.
 //!
-//! GELU(x) ≈ degree-3 polynomial evaluated via Horner's method.
-//! Cost per element: 2 mul operations (for x^2 and x^3 via Horner).
+//! GELU(x) ≈ degree-2 minimax polynomial: 0.1483 + 0.5*x + 0.1663*x^2
+//! Cost per element: 2 mul operations (for Horner evaluation of degree-2).
 //! Each mul = num_primes proj gates.
+//!
+//! The degree-2 minimax achieves max_err=0.148, RMSE=0.103 on [-3,3],
+//! which is 18x better than the naive degree-3 polynomial (0.044*x^3+0.5*x).
+//! It is also 33% cheaper (2 muls vs 3 muls per element).
 //!
 //! For 3072 elements in GPT-2 MLP hidden layer:
 //! Total: 2 × 3072 = 6144 mul operations = 6144 × num_primes proj gates.
@@ -50,10 +54,9 @@ mod tests {
         let mut b = ();
 
         let coeffs = [
-            float_to_fixed(0.0, &cfg),
+            float_to_fixed(0.1483, &cfg),
             float_to_fixed(0.5, &cfg),
-            float_to_fixed(0.0, &cfg),
-            float_to_fixed(0.044, &cfg),
+            float_to_fixed(0.1663, &cfg),
         ];
         let x = vec![float_to_fixed(1.0, &cfg), float_to_fixed(-1.0, &cfg)];
         let out = Channel::with(std::io::empty(), |ch| {
@@ -75,10 +78,9 @@ mod tests {
 
         // Small but non-zero values typical of MLP hidden activations
         let coeffs = [
-            float_to_fixed(0.0, &cfg),
+            float_to_fixed(0.1483, &cfg),
             float_to_fixed(0.5, &cfg),
-            float_to_fixed(0.0, &cfg),
-            float_to_fixed(0.044, &cfg),
+            float_to_fixed(0.1663, &cfg),
         ];
         let inputs = [0.01, 0.05, 0.1, 0.5, 1.0, -0.5];
         let x: Vec<i64> = inputs.iter().map(|&v| float_to_fixed(v, &cfg)).collect();
@@ -111,9 +113,8 @@ mod tests {
 
     #[test]
     fn gelu_mul_count_gpt2() {
-        // 3072 elements, degree-3 polynomial
-        let count = gelu_mul_count(3072, 3);
-        // 3072 * 3 = 9216 muls (Horner's degree-3 = 3 muls per element)
-        assert_eq!(count, 9216);
+        // 3072 elements, degree-2 minimax polynomial (2 muls per element)
+        let count = gelu_mul_count(3072, 2);
+        assert_eq!(count, 6144);
     }
 }
