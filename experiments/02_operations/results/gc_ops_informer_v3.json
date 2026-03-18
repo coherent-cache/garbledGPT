@@ -1,0 +1,136 @@
+[
+  {
+    "operation": "matmul_768x768",
+    "params": {
+      "K": 768,
+      "M": 1,
+      "N": 768
+    },
+    "precision": "Q8.8",
+    "proj_gates": 7077888,
+    "ciphertexts": 109117440,
+    "comm_bytes": 1745879040,
+    "avg_table_size": 15.416666666666666,
+    "informer_time_ms": 1201.68975
+  },
+  {
+    "operation": "matmul_768x2304",
+    "params": {
+      "K": 768,
+      "M": 1,
+      "N": 2304
+    },
+    "precision": "Q8.8",
+    "proj_gates": 21233664,
+    "ciphertexts": 327352320,
+    "comm_bytes": 5237637120,
+    "avg_table_size": 15.416666666666666,
+    "informer_time_ms": 3601.769667
+  },
+  {
+    "operation": "matmul_ff_expand",
+    "params": {
+      "K": 768,
+      "M": 1,
+      "N": 3072
+    },
+    "precision": "Q8.8",
+    "proj_gates": 28311552,
+    "ciphertexts": 436469760,
+    "comm_bytes": 6983516160,
+    "avg_table_size": 15.416666666666666,
+    "informer_time_ms": 4943.471875
+  },
+  {
+    "operation": "matmul_ff_project",
+    "params": {
+      "K": 3072,
+      "M": 1,
+      "N": 768
+    },
+    "precision": "Q8.8",
+    "proj_gates": 28311552,
+    "ciphertexts": 436469760,
+    "comm_bytes": 6983516160,
+    "avg_table_size": 15.416666666666666,
+    "informer_time_ms": 5057.355459
+  },
+  {
+    "operation": "matmul_output_proj",
+    "params": {
+      "K": 768,
+      "M": 1,
+      "N": 50257
+    },
+    "precision": "Q8.8",
+    "proj_gates": 463168512,
+    "ciphertexts": 7140514560,
+    "comm_bytes": 114248232960,
+    "avg_table_size": 15.416666666666666,
+    "informer_time_ms": 80383.803209
+  },
+  {
+    "operation": "layernorm_D768",
+    "params": {
+      "D": 768
+    },
+    "precision": "Q8.8",
+    "proj_gates": 0,
+    "ciphertexts": 571650,
+    "comm_bytes": 9146400,
+    "avg_table_size": 0.0,
+    "informer_time_ms": 4.914291
+  },
+  {
+    "operation": "gelu_N3072",
+    "params": {
+      "N": 3072
+    },
+    "precision": "Q8.8",
+    "proj_gates": 0,
+    "ciphertexts": 1462272,
+    "comm_bytes": 23396352,
+    "avg_table_size": 0.0,
+    "informer_time_ms": 16.959708
+  },
+  {
+    "operation": "softmax_L64",
+    "params": {
+      "L": 64
+    },
+    "precision": "Q8.8",
+    "proj_gates": 0,
+    "ciphertexts": 62356,
+    "comm_bytes": 997696,
+    "avg_table_size": 0.0,
+    "informer_time_ms": 0.647875
+  },
+  {
+    "operation": "attention_d768_L1",
+    "params": {
+      "L": 1,
+      "d": 768,
+      "n_heads": 12
+    },
+    "precision": "Q8.8",
+    "proj_gates": 28311552,
+    "ciphertexts": 436469760,
+    "comm_bytes": 6983516160,
+    "avg_table_size": 15.416666666666666,
+    "informer_time_ms": 4821.786875
+  },
+  {
+    "operation": "feedforward_d768_L1",
+    "params": {
+      "L": 1,
+      "d": 768,
+      "mlp_dim": 3072
+    },
+    "precision": "Q8.8",
+    "proj_gates": 56623104,
+    "ciphertexts": 875212800,
+    "comm_bytes": 14003404800,
+    "avg_table_size": 15.45681423611111,
+    "informer_time_ms": 10046.149375
+  }
+]

@@ -25,7 +25,7 @@ use swanky_channel::Channel;
 /// - `w_proj`: (d * d) output projection weights
 /// - `b_proj`: (d,) output projection bias
 /// - `inv_sqrt_head_dim`: fixed-point 1/sqrt(head_dim) — public constant
-/// - `exp_coeffs`: softmax Taylor exp polynomial coefficients — public
+/// - `exp_coeffs`: softmax Chebyshev exp polynomial coefficients — public
 /// - `two_fixed`: fixed-point 2.0 — public
 /// - `recip_init`: softmax Newton reciprocal initial guess — public
 /// - `causal_mask_val`: very negative fixed-point value for causal masking — public
@@ -173,16 +173,16 @@ mod tests {
         let b_proj = vec![0_i64; d];
 
         let inv_sqrt = float_to_fixed(1.0 / (head_dim as f64).sqrt(), &cfg);
-        // Taylor exp coefficients: [1, 1, 0.5, 0.167]
+        // Chebyshev exp coefficients: [0.803, 0.962, 0.740, 0.213]
         let exp_coeffs = [
-            float_to_fixed(1.0, &cfg),
-            float_to_fixed(1.0, &cfg),
-            float_to_fixed(0.5, &cfg),
-            float_to_fixed(0.167, &cfg),
+            float_to_fixed(0.803, &cfg),
+            float_to_fixed(0.962, &cfg),
+            float_to_fixed(0.740, &cfg),
+            float_to_fixed(0.213, &cfg),
         ];
         let two = float_to_fixed(2.0, &cfg);
         let recip_init = float_to_fixed(0.5, &cfg);
-        // NOTE: mask_val=0 disables causal masking for this test. Taylor exp
+        // NOTE: mask_val=0 disables causal masking for this test. Chebyshev exp
         // approximation is only valid near 0; large negative mask values (-100)
         // produce garbage. A correct GC softmax would subtract max first
         // (requires expensive CRT→binary comparison), which is not implemented.
@@ -232,10 +232,10 @@ mod tests {
         let w_proj_opt: Vec<Option<i64>> = w_proj_raw.iter().map(|&v| Some(v)).collect();
         let inv_sqrt = float_to_fixed(1.0 / (head_dim as f64).sqrt(), &cfg);
         let exp_coeffs = [
-            float_to_fixed(1.0, &cfg),
-            float_to_fixed(1.0, &cfg),
-            float_to_fixed(0.5, &cfg),
-            float_to_fixed(0.167, &cfg),
+            float_to_fixed(0.803, &cfg),
+            float_to_fixed(0.962, &cfg),
+            float_to_fixed(0.740, &cfg),
+            float_to_fixed(0.213, &cfg),
         ];
         let two = float_to_fixed(2.0, &cfg);
         let recip_init = float_to_fixed(0.5, &cfg);
@@ -294,10 +294,10 @@ mod tests {
 
         let inv_sqrt = float_to_fixed(1.0 / (head_dim as f64).sqrt(), &cfg);
         let exp_coeffs = [
-            float_to_fixed(1.0, &cfg),
-            float_to_fixed(1.0, &cfg),
-            float_to_fixed(0.5, &cfg),
-            float_to_fixed(0.167, &cfg),
+            float_to_fixed(0.803, &cfg),
+            float_to_fixed(0.962, &cfg),
+            float_to_fixed(0.740, &cfg),
+            float_to_fixed(0.213, &cfg),
         ];
         let two = float_to_fixed(2.0, &cfg);
         let recip_init = float_to_fixed(0.5, &cfg);

@@ -52,7 +52,7 @@ pub struct NonlinearConstants {
     pub gelu_coeffs: Vec<i64>,
     /// Fixed-point 1/sqrt(head_dim) for attention scaling
     pub inv_sqrt_head_dim: i64,
-    /// Softmax Taylor exp polynomial coefficients
+    /// Softmax Chebyshev exp polynomial coefficients
     pub exp_coeffs: Vec<i64>,
     /// Fixed-point 2.0
     pub two: i64,
@@ -189,10 +189,10 @@ mod tests {
             ],
             inv_sqrt_head_dim: float_to_fixed(1.0 / (head_dim as f64).sqrt(), cfg),
             exp_coeffs: vec![
-                float_to_fixed(1.0, cfg),
-                float_to_fixed(1.0, cfg),
-                float_to_fixed(0.5, cfg),
-                float_to_fixed(0.167, cfg),
+                float_to_fixed(0.803, cfg),
+                float_to_fixed(0.962, cfg),
+                float_to_fixed(0.740, cfg),
+                float_to_fixed(0.213, cfg),
             ],
             two: float_to_fixed(2.0, cfg),
             recip_init: float_to_fixed(0.5, cfg),

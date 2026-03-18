@@ -150,10 +150,10 @@ mod tests {
             ],
             inv_sqrt_head_dim: float_to_fixed(1.0 / (head_dim as f64).sqrt(), cfg),
             exp_coeffs: vec![
-                float_to_fixed(1.0, cfg),
-                float_to_fixed(1.0, cfg),
-                float_to_fixed(0.5, cfg),
-                float_to_fixed(0.167, cfg),
+                float_to_fixed(0.803, cfg),
+                float_to_fixed(0.962, cfg),
+                float_to_fixed(0.740, cfg),
+                float_to_fixed(0.213, cfg),
             ],
             two: float_to_fixed(2.0, cfg),
             recip_init: float_to_fixed(0.5, cfg),
@@ -236,7 +236,7 @@ mod tests {
     // The deferred-rescale CRT approach (rescale = identity in circuit) only works
     // for operations where products are accumulated via free CRT addition and then
     // rescaled once at output (i.e., matmul). Non-linear operations (LayerNorm's
-    // Newton rsqrt, GELU polynomial, Softmax Taylor exp) chain multiplications,
+    // Newton rsqrt, GELU polynomial, Softmax Chebyshev exp) chain multiplications,
     // causing precision to grow exponentially — e.g., 3 Newton iterations × 3 muls
     // each = 9 multiplications → value grows to ~2^(9 × frac_bits) which exceeds
     // any practical CRT modulus.
@@ -313,10 +313,10 @@ mod tests {
             ],
             inv_sqrt_head_dim: float_to_fixed(1.0 / (head_dim as f64).sqrt(), cfg_ref),
             exp_coeffs: vec![
-                float_to_fixed(1.0, cfg_ref),
-                float_to_fixed(1.0, cfg_ref),
-                float_to_fixed(0.5, cfg_ref),
-                float_to_fixed(0.167, cfg_ref),
+                float_to_fixed(0.803, cfg_ref),
+                float_to_fixed(0.962, cfg_ref),
+                float_to_fixed(0.740, cfg_ref),
+                float_to_fixed(0.213, cfg_ref),
             ],
             two: float_to_fixed(2.0, cfg_ref),
             recip_init: float_to_fixed(0.5, cfg_ref),
@@ -426,10 +426,10 @@ mod tests {
             ],
             inv_sqrt_head_dim: float_to_fixed(1.0 / (head_dim as f64).sqrt(), cfg_ref),
             exp_coeffs: vec![
-                float_to_fixed(1.0, cfg_ref),
-                float_to_fixed(1.0, cfg_ref),
-                float_to_fixed(0.5, cfg_ref),
-                float_to_fixed(0.167, cfg_ref),
+                float_to_fixed(0.803, cfg_ref),
+                float_to_fixed(0.962, cfg_ref),
+                float_to_fixed(0.740, cfg_ref),
+                float_to_fixed(0.213, cfg_ref),
             ],
             two: float_to_fixed(2.0, cfg_ref),
             recip_init: float_to_fixed(0.5, cfg_ref),

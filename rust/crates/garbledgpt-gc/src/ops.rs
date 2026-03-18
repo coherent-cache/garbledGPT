@@ -188,19 +188,24 @@ pub fn crt_modulus_odd_10_primes() -> u128 {
 ///
 /// The modulus must exceed `2 * k * max_val^2` where `max_val = (1 << (total_bits-1)) - 1`.
 /// This ensures the dot-product accumulator never wraps modulo M.
-/// Returns the product of the smallest consecutive odd primes [3, 5, 7, ...] whose
-/// product exceeds the target.
+///
+/// Uses ALL small primes [2, 3, 5, 7, ...] (not just odd primes). Including
+/// prime 2 is critical when the target falls between consecutive products of
+/// odd primes — e.g., for K=3072 at Q8.8, odd primes [3..37] product=3.7e12
+/// is insufficient but [3..41] product=152e12 overshoots by 23×. Including
+/// prime 2 gives [2,3..37] product=7.4e12, just sufficient, with sum(p-1)=185
+/// vs 224 for [3..41] — saving 17.4% of ciphertexts per multiply.
 pub fn crt_modulus_for_k(k: usize, total_bits: u32) -> u128 {
     let max_val = (1_u128 << (total_bits - 1)) - 1;
     let target = 2 * (k as u128) * max_val * max_val;
 
-    const ODD_PRIMES: [u128; 20] = [
-        3, 5, 7, 11, 13, 17, 19, 23, 29, 31,
+    const PRIMES: [u128; 21] = [
+        2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31,
         37, 41, 43, 47, 53, 59, 61, 67, 71, 73,
     ];
 
     let mut product: u128 = 1;
-    for &p in &ODD_PRIMES {
+    for &p in &PRIMES {
         product = product.checked_mul(p).expect("CRT modulus overflow");
         if product > target {
             return product;

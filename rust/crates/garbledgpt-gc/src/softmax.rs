@@ -18,7 +18,7 @@ use crate::ops::{GcResult, TransformerOps};
 use swanky_channel::Channel;
 
 /// GC softmax over L elements (without max subtraction — assumes already shifted).
-/// `exp_coeffs_fixed`: Taylor exp polynomial coefficients [1, 1, 0.5, 0.167]
+/// `exp_coeffs_fixed`: Chebyshev exp polynomial coefficients [0.803, 0.962, 0.740, 0.213]
 /// `two_fixed`: fixed-point encoding of 2.0
 /// Returns L-element vector.
 pub fn softmax_gc<B, T: Clone>(

@@ -823,7 +823,7 @@ fn run_gc_ops(args: &GcOpsArgs) -> Result<Vec<OpGateCount>, String> {
     {
         let l = 64;
         let x: Vec<i64> = (0..l).map(|_| float_to_fixed(dist.sample(&mut rng), cfg)).collect();
-        let exp_coeffs = [float_to_fixed(1.0, cfg), float_to_fixed(1.0, cfg), float_to_fixed(0.5, cfg), float_to_fixed(0.167, cfg)];
+        let exp_coeffs = [float_to_fixed(0.803, cfg), float_to_fixed(0.962, cfg), float_to_fixed(0.740, cfg), float_to_fixed(0.213, cfg)];
         let two = float_to_fixed(2.0, cfg);
         let recip_init = float_to_fixed(0.5, cfg);
         let modulus = crt_modulus_for_k(1, cfg.total_bits);
@@ -847,7 +847,7 @@ fn run_gc_ops(args: &GcOpsArgs) -> Result<Vec<OpGateCount>, String> {
         let w_proj: Vec<Option<i64>> = (0..d * d).map(|_| Some(float_to_fixed(dist.sample(&mut rng), cfg))).collect();
         let b_proj = vec![0_i64; d];
         let inv_sqrt = float_to_fixed(1.0 / (head_dim as f64).sqrt(), cfg);
-        let exp_coeffs = [float_to_fixed(1.0, cfg), float_to_fixed(1.0, cfg), float_to_fixed(0.5, cfg), float_to_fixed(0.167, cfg)];
+        let exp_coeffs = [float_to_fixed(0.803, cfg), float_to_fixed(0.962, cfg), float_to_fixed(0.740, cfg), float_to_fixed(0.213, cfg)];
         let two = float_to_fixed(2.0, cfg); let recip_init = float_to_fixed(0.5, cfg);
         let modulus = crt_modulus_for_k(d, cfg.total_bits);
         let started = Instant::now();
@@ -946,12 +946,12 @@ fn run_poly_accuracy() -> serde_json::Value {
     let rsqrt_max_err = rsqrt_errors.iter().cloned().fold(0.0_f64, f64::max);
     let rsqrt_rmse = (rsqrt_errors.iter().map(|e| e * e).sum::<f64>() / rsqrt_errors.len() as f64).sqrt();
 
-    // === Taylor exp accuracy ===
+    // === Chebyshev exp accuracy ===
     let exp_coeffs = [
-        float_to_fixed(1.0, &cfg),
-        float_to_fixed(1.0, &cfg),
-        float_to_fixed(0.5, &cfg),
-        float_to_fixed(0.167, &cfg),
+        float_to_fixed(0.803, &cfg),
+        float_to_fixed(0.962, &cfg),
+        float_to_fixed(0.740, &cfg),
+        float_to_fixed(0.213, &cfg),
     ];
     let mut exp_samples = Vec::new();
     for i in 0..201 {
@@ -963,7 +963,7 @@ fn run_poly_accuracy() -> serde_json::Value {
         let poly_f = fixed_to_float(poly_result, &cfg);
         let exact = x_f.exp();
         exp_samples.push(serde_json::json!({
-            "x": x_f, "taylor": poly_f, "exact": exact,
+            "x": x_f, "chebyshev": poly_f, "exact": exact,
             "abs_error": (poly_f - exact).abs()
         }));
     }
@@ -989,8 +989,8 @@ fn run_poly_accuracy() -> serde_json::Value {
             "rmse": rsqrt_rmse,
             "samples": rsqrt_samples,
         },
-        "taylor_exp": {
-            "polynomial": "1 + x + 0.5*x^2 + 0.167*x^3",
+        "chebyshev_exp": {
+            "polynomial": "0.803 + 0.962*x + 0.740*x^2 + 0.213*x^3",
             "degree": 3,
             "range": [-2.0, 2.0],
             "max_abs_error": exp_max_err,
@@ -1102,13 +1102,13 @@ fn main() -> Result<(), String> {
                 // Print summary
                 let gelu = &results["gelu"];
                 let rsqrt = &results["rsqrt_newton"];
-                let exp = &results["taylor_exp"];
+                let exp = &results["chebyshev_exp"];
                 println!("=== Polynomial Accuracy (Q16.16) ===");
                 println!("GELU (degree-2 minimax):  max_err={:.6}, RMSE={:.6}",
                     gelu["max_abs_error"], gelu["rmse"]);
                 println!("Newton rsqrt (3 iters): max_err={:.6}, RMSE={:.6}",
                     rsqrt["max_abs_error"], rsqrt["rmse"]);
-                println!("Taylor exp (degree-3): max_err={:.6}, RMSE={:.6}",
+                println!("Chebyshev exp (degree-3): max_err={:.6}, RMSE={:.6}",
                     exp["max_abs_error"], exp["rmse"]);
             }
         }

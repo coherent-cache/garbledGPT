@@ -121,15 +121,14 @@ impl GPT2Projection {
         // avg(primes) × 16. For primes [3..37] (11 primes): sum=195, avg≈17.7 → ~283 bytes/gate.
         // For primes [3..41] (12 primes): sum=236, avg≈19.7 → ~315 bytes/gate.
         fn avg_comm_per_proj_gate(num_primes: usize) -> usize {
-            const ODD_PRIMES: [usize; 20] = [
-                3, 5, 7, 11, 13, 17, 19, 23, 29, 31,
+            const PRIMES: [usize; 21] = [
+                2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31,
                 37, 41, 43, 47, 53, 59, 61, 67, 71, 73,
             ];
-            let sum: usize = ODD_PRIMES[..num_primes].iter().sum();
-            // Each proj gate for prime p sends p × 16 bytes.
-            // Total for one CRT multiply = sum(primes) × 16.
-            // Per proj gate average = sum / num_primes × 16.
-            (sum * 16) / num_primes
+            // Each proj gate for prime p sends (p-1) ciphertexts × 16 bytes.
+            // (Confirmed by inspecting swanky garbler.rs: gate = vec![Block::default(); q_in - 1])
+            let sum_pm1: usize = PRIMES[..num_primes].iter().map(|&p| p - 1).sum();
+            (sum_pm1 * 16) / num_primes
         }
         let bytes_per_gate_d = avg_comm_per_proj_gate(num_primes_d);
         let bytes_per_gate_mlp = avg_comm_per_proj_gate(num_primes_mlp);
@@ -200,13 +199,13 @@ fn count_primes_for_k(k: usize, total_bits: u32) -> usize {
     let max_val = (1_u128 << (total_bits - 1)) - 1;
     let target = 2 * (k as u128) * max_val * max_val;
 
-    const ODD_PRIMES: [u128; 20] = [
-        3, 5, 7, 11, 13, 17, 19, 23, 29, 31,
+    const PRIMES: [u128; 21] = [
+        2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31,
         37, 41, 43, 47, 53, 59, 61, 67, 71, 73,
     ];
 
     let mut product: u128 = 1;
-    for (i, &p) in ODD_PRIMES.iter().enumerate() {
+    for (i, &p) in PRIMES.iter().enumerate() {
         product = product.saturating_mul(p);
         if product > target {
             return i + 1;

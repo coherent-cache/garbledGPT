@@ -21,7 +21,7 @@ def count_primes_for_k(k: int, total_bits: int) -> int:
     """Count CRT primes needed for inner dimension k."""
     max_val = (1 << (total_bits - 1)) - 1
     target = 2 * k * max_val * max_val
-    primes = [3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73]
+    primes = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73]
     product = 1
     for i, p in enumerate(primes):
         product *= p
@@ -91,9 +91,10 @@ def gpt2_projection(seq_len: int, total_bits: int) -> dict:
     # Communication estimate: each proj gate sends q ciphertexts × 16 bytes,
     # where q is the CRT prime modulus. Average bytes per proj gate =
     # avg(primes_used) × 16 bytes.
-    ODD_PRIMES = [3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73]
+    ALL_PRIMES = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73]
     def avg_comm_per_gate(np_count):
-        s = sum(ODD_PRIMES[:np_count])
+        # Each proj gate for prime p sends (p-1) ciphertexts × 16 bytes
+        s = sum(p - 1 for p in ALL_PRIMES[:np_count])
         return (s * 16) // np_count  # avg bytes per proj gate
 
     bpg_d = avg_comm_per_gate(np_d)
