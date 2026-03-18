@@ -278,6 +278,67 @@ mod tests {
         .unwrap();
     }
 
+    #[test]
+    fn matmul_garbled_matches_core_matmul_fixed() {
+        // matmul_garbled (ops.mul path) must produce the same result as
+        // garbledgpt_core::matmul_fixed for the same inputs.
+        let cfg = Q8_8;
+        let ops = TransformerOps::plaintext(cfg);
+        let mut b = ();
+
+        let (m, k, n) = (2, 3, 4);
+        let x: Vec<i64> = [1.5, -0.7, 2.3, 0.1, -1.2, 3.14]
+            .iter()
+            .map(|v| float_to_fixed(*v, &Q8_8))
+            .collect();
+        let y: Vec<i64> = [0.5, -1.1, 0.8, 2.0, -0.3, 0.9, 1.7, -0.6, 0.2, -0.4, 1.3, -1.5]
+            .iter()
+            .map(|v| float_to_fixed(*v, &Q8_8))
+            .collect();
+
+        // GC plaintext path: matmul_garbled
+        let gc_result = Channel::with(std::io::empty(), |ch| {
+            matmul_garbled(&ops, &mut b, &x, &y, m, k, n, ch)
+        })
+        .unwrap();
+
+        // Core reference: matmul_fixed
+        let core_result = matmul_fixed(&x, &y, m, k, n, &cfg);
+
+        assert_eq!(
+            gc_result, core_result,
+            "matmul_garbled plaintext must match core matmul_fixed bit-for-bit"
+        );
+    }
+
+    #[test]
+    fn matmul_garbled_matches_core_larger() {
+        // Same test at larger dimension to stress accumulator range.
+        let cfg = Q8_8;
+        let ops = TransformerOps::plaintext(cfg);
+        let mut b = ();
+
+        let (m, k, n) = (1, 64, 8); // head_dim=64 typical for attention scores
+        let x: Vec<i64> = (0..m * k)
+            .map(|i| float_to_fixed(((i as f64) * 0.037).sin() * 0.5, &cfg))
+            .collect();
+        let y: Vec<i64> = (0..k * n)
+            .map(|i| float_to_fixed(((i as f64) * 0.053).cos() * 0.5, &cfg))
+            .collect();
+
+        let gc_result = Channel::with(std::io::empty(), |ch| {
+            matmul_garbled(&ops, &mut b, &x, &y, m, k, n, ch)
+        })
+        .unwrap();
+
+        let core_result = matmul_fixed(&x, &y, m, k, n, &cfg);
+
+        assert_eq!(
+            gc_result, core_result,
+            "matmul_garbled must match core at k=64"
+        );
+    }
+
     /// Fractional input values (not multiples of 256) to verify CRT rescale correctness.
     fn fractional_fixture() -> (Vec<i64>, Vec<i64>, usize, usize, usize) {
         let x_f = [1.5, -0.7, 2.3, 0.1, -1.2, 3.14];

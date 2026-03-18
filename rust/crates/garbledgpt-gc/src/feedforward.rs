@@ -61,6 +61,59 @@ mod tests {
     use swanky_channel::Channel;
 
     #[test]
+    fn feedforward_gc_output_bounded() {
+        // Verify feedforward produces non-zero, bounded output.
+        // Exact match with core isn't possible because GELU implementations
+        // differ (polynomial approx vs float conversion). But output must be
+        // in-range and non-trivial.
+        let cfg = Q16_16;
+        let ops = TransformerOps::plaintext(cfg);
+        let mut b = ();
+
+        let d = 16_usize;
+        let l = 1_usize;
+        let mlp_dim = 4 * d;
+        let max_f = (1_i64 << (cfg.total_bits - 1)) - 1;
+        let min_f = -(1_i64 << (cfg.total_bits - 1));
+
+        // Realistic-ish input magnitudes
+        let x: Vec<i64> = (0..l * d)
+            .map(|i| float_to_fixed((i as f64 * 0.1).sin() * 0.5, &cfg))
+            .collect();
+        let w_fc: Vec<Option<i64>> = (0..d * mlp_dim)
+            .map(|i| Some(float_to_fixed((i as f64 * 0.003).cos() * 0.02, &cfg)))
+            .collect();
+        let b_fc = vec![0_i64; mlp_dim];
+        let w_proj: Vec<Option<i64>> = (0..mlp_dim * d)
+            .map(|i| Some(float_to_fixed((i as f64 * 0.007).sin() * 0.02, &cfg)))
+            .collect();
+        let b_proj = vec![0_i64; d];
+
+        let gelu_coeffs = [
+            float_to_fixed(0.0, &cfg),
+            float_to_fixed(0.5, &cfg),
+            float_to_fixed(0.0, &cfg),
+            float_to_fixed(0.044, &cfg),
+        ];
+
+        let out = Channel::with(std::io::empty(), |ch| {
+            feedforward_gc(
+                &ops, &mut b, &x, &w_fc, &b_fc, &w_proj, &b_proj,
+                l, d, &gelu_coeffs, ch,
+            )
+        })
+        .unwrap();
+
+        assert_eq!(out.len(), l * d);
+        // Must be non-zero
+        let any_nonzero = out.iter().any(|&v| v != 0);
+        assert!(any_nonzero, "feedforward output is all zeros");
+        // Must be within fixed-point range (not saturated everywhere)
+        let all_saturated = out.iter().all(|&v| v == max_f || v == min_f);
+        assert!(!all_saturated, "feedforward output is all saturated");
+    }
+
+    #[test]
     fn feedforward_gc_plaintext_shape() {
         let cfg = Q16_16;
         let ops = TransformerOps::plaintext(cfg);

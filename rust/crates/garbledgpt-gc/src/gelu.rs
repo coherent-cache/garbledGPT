@@ -40,7 +40,7 @@ pub fn gelu_mul_count(n: usize, degree: usize) -> usize {
 mod tests {
     use super::*;
     use crate::ops::TransformerOps;
-    use garbledgpt_core::fixed_point::{float_to_fixed, fixed_to_float, Q8_8};
+    use garbledgpt_core::fixed_point::{float_to_fixed, fixed_to_float, Q8_8, Q16_16};
     use swanky_channel::Channel;
 
     #[test]
@@ -62,6 +62,51 @@ mod tests {
 
         let out_f: Vec<f64> = out.iter().map(|&v| fixed_to_float(v, &cfg)).collect();
         assert!(out_f[0] > 0.0, "GELU(1) should be positive, got {}", out_f[0]);
+    }
+
+    #[test]
+    fn gelu_small_values_nonzero() {
+        // Regression test for the double-rescale bug. With the old code
+        // (extra rescale after poly_eval), small input values would be
+        // rescaled twice, producing 0. With the fix, they must be non-zero.
+        let cfg = Q16_16;
+        let ops = TransformerOps::plaintext(cfg);
+        let mut b = ();
+
+        // Small but non-zero values typical of MLP hidden activations
+        let coeffs = [
+            float_to_fixed(0.0, &cfg),
+            float_to_fixed(0.5, &cfg),
+            float_to_fixed(0.0, &cfg),
+            float_to_fixed(0.044, &cfg),
+        ];
+        let inputs = [0.01, 0.05, 0.1, 0.5, 1.0, -0.5];
+        let x: Vec<i64> = inputs.iter().map(|&v| float_to_fixed(v, &cfg)).collect();
+
+        let out = Channel::with(std::io::empty(), |ch| {
+            gelu_gc(&ops, &mut b, &x, &coeffs, ch)
+        })
+        .unwrap();
+
+        // Every input with |x| > 0 should produce non-zero output
+        for (i, (&inp, &outp)) in inputs.iter().zip(out.iter()).enumerate() {
+            let out_f = fixed_to_float(outp, &cfg);
+            if inp.abs() >= 0.01 {
+                assert!(
+                    outp != 0,
+                    "GELU({}) = 0 at Q16.16 (element {}) — double-rescale bug?",
+                    inp, i
+                );
+                // GELU(x) ≈ 0.5x for small positive x
+                if inp > 0.0 {
+                    assert!(
+                        out_f > 0.0,
+                        "GELU({}) should be positive, got {} (element {})",
+                        inp, out_f, i
+                    );
+                }
+            }
+        }
     }
 
     #[test]

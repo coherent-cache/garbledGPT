@@ -202,6 +202,74 @@ mod tests {
     }
 
     #[test]
+    fn attention_gc_matches_core_seq1() {
+        // Cross-validate: attention_gc plaintext must match attention_fixed from core.
+        // At L=1, softmax is trivially 1.0 in both implementations, so all
+        // differences from polynomial approximation vanish.
+        let cfg = Q16_16;
+        let ops = TransformerOps::plaintext(cfg);
+        let mut b = ();
+
+        let d = 16_usize;
+        let l = 1_usize;
+        let n_heads = 2_usize;
+        let head_dim = d / n_heads;
+
+        // Shared test data
+        let x: Vec<i64> = (0..l * d)
+            .map(|i| float_to_fixed((i as f64 * 0.1).sin() * 0.3, &cfg))
+            .collect();
+        let w_qkv_raw: Vec<i64> = (0..d * 3 * d)
+            .map(|i| float_to_fixed((i as f64 * 0.003).cos() * 0.02, &cfg))
+            .collect();
+        let b_qkv = vec![0_i64; 3 * d];
+        let w_proj_raw: Vec<i64> = (0..d * d)
+            .map(|i| float_to_fixed((i as f64 * 0.007).sin() * 0.02, &cfg))
+            .collect();
+        let b_proj = vec![0_i64; d];
+
+        // GC plaintext path
+        let w_qkv_opt: Vec<Option<i64>> = w_qkv_raw.iter().map(|&v| Some(v)).collect();
+        let w_proj_opt: Vec<Option<i64>> = w_proj_raw.iter().map(|&v| Some(v)).collect();
+        let inv_sqrt = float_to_fixed(1.0 / (head_dim as f64).sqrt(), &cfg);
+        let exp_coeffs = [
+            float_to_fixed(1.0, &cfg),
+            float_to_fixed(1.0, &cfg),
+            float_to_fixed(0.5, &cfg),
+            float_to_fixed(0.167, &cfg),
+        ];
+        let two = float_to_fixed(2.0, &cfg);
+        let recip_init = float_to_fixed(0.5, &cfg);
+
+        let gc_out = Channel::with(std::io::empty(), |ch| {
+            attention_gc(
+                &ops, &mut b, &x, &w_qkv_opt, &b_qkv, &w_proj_opt, &b_proj,
+                l, d, n_heads, inv_sqrt, &exp_coeffs, two, recip_init,
+                3, 0, ch,
+            )
+        })
+        .unwrap();
+
+        // Core reference path
+        let core_out = garbledgpt_core::attention::attention_fixed(
+            &x, l, d, &w_qkv_raw, &b_qkv, &w_proj_raw, &b_proj, n_heads, &cfg,
+        );
+
+        assert_eq!(gc_out.len(), core_out.len());
+        // Check each element. At L=1, softmax=1.0 in both, so the only
+        // difference could come from the cmul×rescale in attention_gc
+        // vs the i128 mul in attention_fixed for score scaling. These should
+        // match for small values.
+        for i in 0..gc_out.len() {
+            assert_eq!(
+                gc_out[i], core_out[i],
+                "attention_gc vs attention_fixed mismatch at element {}: gc={}, core={}",
+                i, gc_out[i], core_out[i]
+            );
+        }
+    }
+
+    #[test]
     fn attention_gc_seq1_trivial_softmax() {
         // With L=1, softmax is trivially 1.0, no softmax gates needed
         let cfg = Q16_16;
