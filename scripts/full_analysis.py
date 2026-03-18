@@ -100,12 +100,15 @@ def gpt2_projection(seq_len: int, total_bits: int) -> dict:
     bpg_mlp = avg_comm_per_gate(np_mlp)
     bpg_head = avg_comm_per_gate(np_head)
 
-    attn_comm = (qkv_proj * np_d * bpg_d
-                 + score_proj * np_head * bpg_head
-                 + value_proj * np_head * bpg_head
-                 + out_proj * np_d * bpg_d)
-    ff_comm = ff_expand * np_d * bpg_d + ff_project * np_mlp * bpg_mlp
-    ln_comm_block = ln_per_block * bpg_d  # ln_per_block already includes np_d
+    # NOTE: qkv_proj, score_proj, etc. ALREADY include num_primes in their
+    # gate count. Communication = total_proj_gates × avg_bytes_per_proj_gate.
+    # Do NOT multiply by np_d/np_head again.
+    attn_comm = (qkv_proj * bpg_d
+                 + score_proj * bpg_head
+                 + value_proj * bpg_head
+                 + out_proj * bpg_d)
+    ff_comm = ff_expand * bpg_d + ff_project * bpg_mlp
+    ln_comm_block = ln_per_block * bpg_d
     gelu_comm_block = gelu_per_block * bpg_d
     if L <= 1:
         softmax_comm_block = 0
@@ -113,7 +116,7 @@ def gpt2_projection(seq_len: int, total_bits: int) -> dict:
         softmax_comm_block = softmax_per_block * bpg_d
 
     block_comm = attn_comm + ff_comm + ln_comm_block + gelu_comm_block + softmax_comm_block
-    output_comm = output_proj * np_d * bpg_d
+    output_comm = output_proj * bpg_d  # output_proj already includes np_d
     total_comm = embed_comm + pos_comm + n_layers * block_comm + output_comm
 
     return {

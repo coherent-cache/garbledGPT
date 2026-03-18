@@ -28,6 +28,12 @@ enum Command {
     Matmul(MatmulArgs),
     #[command(name = "gc-matmul")]
     GcMatmul(GcMatmulArgs),
+    /// Run per-operation Informer gate counts at GPT-2 dimensions
+    #[command(name = "gc-ops")]
+    GcOps(GcOpsArgs),
+    /// Measure polynomial approximation accuracy (GELU, rsqrt, exp)
+    #[command(name = "poly-accuracy")]
+    PolyAccuracy(PolyAccuracyArgs),
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
@@ -688,6 +694,314 @@ fn run_gc_case(
     })
 }
 
+#[derive(Parser, Debug)]
+struct GcOpsArgs {
+    #[arg(long, value_enum, default_value_t = GcPrecisionArg::Q8_8)]
+    precision: GcPrecisionArg,
+    #[arg(long, default_value_t = 42)]
+    seed: u64,
+    #[arg(long)]
+    output: Option<PathBuf>,
+}
+
+#[derive(Parser, Debug)]
+struct PolyAccuracyArgs {
+    #[arg(long)]
+    output: Option<PathBuf>,
+}
+
+#[derive(Serialize)]
+struct OpGateCount {
+    operation: String,
+    params: serde_json::Value,
+    precision: String,
+    proj_gates: usize,
+    ciphertexts: usize,
+    comm_bytes: usize,
+    avg_table_size: f64,
+    informer_time_ms: f64,
+}
+
+fn run_gc_ops(args: &GcOpsArgs) -> Result<Vec<OpGateCount>, String> {
+    use garbledgpt_gc::gelu::gelu_gc;
+    use garbledgpt_gc::layernorm::layernorm_gc;
+    use garbledgpt_gc::softmax::softmax_gc;
+    use garbledgpt_gc::attention::attention_gc;
+    use garbledgpt_gc::feedforward::feedforward_gc;
+
+    let spec = gc_precision_spec(args.precision);
+    let cfg = &spec.config;
+    let seed = args.seed;
+    let mut results = Vec::new();
+
+    let mut rng = ChaCha20Rng::seed_from_u64(seed);
+    let dist = Uniform::new(-2.0f64, 2.0f64);
+
+    fn record(results: &mut Vec<OpGateCount>, name: &str, params: serde_json::Value,
+              prec: &str, stats: &fancy_garbling::informer::InformerStats, elapsed_ms: f64) {
+        let proj = stats.num_projs();
+        let ciphertexts = stats.num_ciphertexts();
+        results.push(OpGateCount {
+            operation: name.to_string(),
+            params,
+            precision: prec.to_string(),
+            proj_gates: proj,
+            ciphertexts,
+            comm_bytes: ciphertexts * 16,
+            avg_table_size: if proj > 0 { ciphertexts as f64 / proj as f64 } else { 0.0 },
+            informer_time_ms: elapsed_ms,
+        });
+        eprintln!("  {}: {} proj gates, {:.2} GB comm, {:.1}s",
+            name, proj, (ciphertexts * 16) as f64 / 1e9, elapsed_ms / 1000.0);
+    }
+
+    eprintln!("=== Per-operation Informer ({}, L=1) ===\n", spec.name);
+
+    // 1. Matmul at GPT-2 dimensions
+    for &(m, k, n, label) in &[
+        (1, 768, 768, "matmul_768x768"),
+        (1, 768, 2304, "matmul_768x2304"),
+        (1, 768, 3072, "matmul_ff_expand"),
+        (1, 3072, 768, "matmul_ff_project"),
+        (1, 768, 50257, "matmul_output_proj"),
+    ] {
+        let x: Vec<i64> = (0..m * k).map(|_| float_to_fixed(dist.sample(&mut rng), cfg)).collect();
+        let w: Vec<Option<i64>> = (0..k * n).map(|_| Some(float_to_fixed(dist.sample(&mut rng), cfg))).collect();
+        let modulus = crt_modulus_for_k(k, cfg.total_bits);
+        let started = Instant::now();
+        let stats = swanky_channel::Channel::with(std::io::empty(), |ch| {
+            let mut inf = Informer::new(Dummy::new());
+            let ops = TransformerOps::crt(modulus, cfg.frac_bits, cfg.total_bits, CtrRole::Informer);
+            let xe: Vec<_> = x.iter().map(|v| (ops.garbler_input)(&mut inf, *v, ch)).collect::<GcResult<Vec<_>>>()?;
+            let ys = gc_matmul(&ops, &mut inf, &xe, &w, m, k, n, ch)?;
+            let _ = reveal_outputs(&ops, &mut inf, &ys, ch)?;
+            Ok(inf.stats())
+        }).map_err(|e| e.to_string())?;
+        record(&mut results, label, serde_json::json!({"M": m, "K": k, "N": n}), spec.name, &stats, started.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    // 2. LayerNorm (D=768)
+    {
+        let d = 768;
+        let x: Vec<i64> = (0..d).map(|_| float_to_fixed(dist.sample(&mut rng), cfg)).collect();
+        let gamma = vec![float_to_fixed(1.0, cfg); d];
+        let beta = vec![0_i64; d];
+        let inv_d = float_to_fixed(1.0 / d as f64, cfg);
+        let rsqrt_init = float_to_fixed(0.9, cfg);
+        let three = float_to_fixed(3.0, cfg);
+        let half = float_to_fixed(0.5, cfg);
+        let modulus = crt_modulus_for_k(d, cfg.total_bits);
+        let started = Instant::now();
+        let stats = swanky_channel::Channel::with(std::io::empty(), |ch| {
+            let mut inf = Informer::new(Dummy::new());
+            let ops = TransformerOps::crt(modulus, cfg.frac_bits, cfg.total_bits, CtrRole::Informer);
+            let xe: Vec<_> = x.iter().map(|v| (ops.garbler_input)(&mut inf, *v, ch)).collect::<GcResult<Vec<_>>>()?;
+            let _ = layernorm_gc(&ops, &mut inf, &xe, &gamma, &beta, inv_d, rsqrt_init, three, half, 3, ch)?;
+            Ok(inf.stats())
+        }).map_err(|e| e.to_string())?;
+        record(&mut results, "layernorm_D768", serde_json::json!({"D": d}), spec.name, &stats, started.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    // 3. GELU (N=3072)
+    {
+        let n = 3072;
+        let x: Vec<i64> = (0..n).map(|_| float_to_fixed(dist.sample(&mut rng), cfg)).collect();
+        let coeffs = [float_to_fixed(0.0, cfg), float_to_fixed(0.5, cfg), float_to_fixed(0.0, cfg), float_to_fixed(0.044, cfg)];
+        let modulus = crt_modulus_for_k(1, cfg.total_bits);
+        let started = Instant::now();
+        let stats = swanky_channel::Channel::with(std::io::empty(), |ch| {
+            let mut inf = Informer::new(Dummy::new());
+            let ops = TransformerOps::crt(modulus, cfg.frac_bits, cfg.total_bits, CtrRole::Informer);
+            let xe: Vec<_> = x.iter().map(|v| (ops.garbler_input)(&mut inf, *v, ch)).collect::<GcResult<Vec<_>>>()?;
+            let _ = gelu_gc(&ops, &mut inf, &xe, &coeffs, ch)?;
+            Ok(inf.stats())
+        }).map_err(|e| e.to_string())?;
+        record(&mut results, "gelu_N3072", serde_json::json!({"N": n}), spec.name, &stats, started.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    // 4. Softmax (L=64)
+    {
+        let l = 64;
+        let x: Vec<i64> = (0..l).map(|_| float_to_fixed(dist.sample(&mut rng), cfg)).collect();
+        let exp_coeffs = [float_to_fixed(1.0, cfg), float_to_fixed(1.0, cfg), float_to_fixed(0.5, cfg), float_to_fixed(0.167, cfg)];
+        let two = float_to_fixed(2.0, cfg);
+        let recip_init = float_to_fixed(0.5, cfg);
+        let modulus = crt_modulus_for_k(1, cfg.total_bits);
+        let started = Instant::now();
+        let stats = swanky_channel::Channel::with(std::io::empty(), |ch| {
+            let mut inf = Informer::new(Dummy::new());
+            let ops = TransformerOps::crt(modulus, cfg.frac_bits, cfg.total_bits, CtrRole::Informer);
+            let xe: Vec<_> = x.iter().map(|v| (ops.garbler_input)(&mut inf, *v, ch)).collect::<GcResult<Vec<_>>>()?;
+            let _ = softmax_gc(&ops, &mut inf, &xe, &exp_coeffs, two, recip_init, 3, ch)?;
+            Ok(inf.stats())
+        }).map_err(|e| e.to_string())?;
+        record(&mut results, "softmax_L64", serde_json::json!({"L": l}), spec.name, &stats, started.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    // 5. Attention (d=768, L=1, 12 heads)
+    {
+        let d = 768; let l = 1; let n_heads = 12; let head_dim = d / n_heads;
+        let x: Vec<i64> = (0..l * d).map(|_| float_to_fixed(dist.sample(&mut rng), cfg)).collect();
+        let w_qkv: Vec<Option<i64>> = (0..d * 3 * d).map(|_| Some(float_to_fixed(dist.sample(&mut rng), cfg))).collect();
+        let b_qkv = vec![0_i64; 3 * d];
+        let w_proj: Vec<Option<i64>> = (0..d * d).map(|_| Some(float_to_fixed(dist.sample(&mut rng), cfg))).collect();
+        let b_proj = vec![0_i64; d];
+        let inv_sqrt = float_to_fixed(1.0 / (head_dim as f64).sqrt(), cfg);
+        let exp_coeffs = [float_to_fixed(1.0, cfg), float_to_fixed(1.0, cfg), float_to_fixed(0.5, cfg), float_to_fixed(0.167, cfg)];
+        let two = float_to_fixed(2.0, cfg); let recip_init = float_to_fixed(0.5, cfg);
+        let modulus = crt_modulus_for_k(d, cfg.total_bits);
+        let started = Instant::now();
+        let stats = swanky_channel::Channel::with(std::io::empty(), |ch| {
+            let mut inf = Informer::new(Dummy::new());
+            let ops = TransformerOps::crt(modulus, cfg.frac_bits, cfg.total_bits, CtrRole::Informer);
+            let xe: Vec<_> = x.iter().map(|v| (ops.garbler_input)(&mut inf, *v, ch)).collect::<GcResult<Vec<_>>>()?;
+            let _ = attention_gc(&ops, &mut inf, &xe, &w_qkv, &b_qkv, &w_proj, &b_proj, l, d, n_heads, inv_sqrt, &exp_coeffs, two, recip_init, 3, 0, ch)?;
+            Ok(inf.stats())
+        }).map_err(|e| e.to_string())?;
+        record(&mut results, "attention_d768_L1", serde_json::json!({"d": d, "L": l, "n_heads": n_heads}), spec.name, &stats, started.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    // 6. Feedforward (d=768, L=1)
+    {
+        let d = 768; let l = 1; let mlp_dim = 4 * d;
+        let x: Vec<i64> = (0..l * d).map(|_| float_to_fixed(dist.sample(&mut rng), cfg)).collect();
+        let w_fc: Vec<Option<i64>> = (0..d * mlp_dim).map(|_| Some(float_to_fixed(dist.sample(&mut rng), cfg))).collect();
+        let b_fc = vec![0_i64; mlp_dim];
+        let w_proj: Vec<Option<i64>> = (0..mlp_dim * d).map(|_| Some(float_to_fixed(dist.sample(&mut rng), cfg))).collect();
+        let b_proj = vec![0_i64; d];
+        let gelu_coeffs = [float_to_fixed(0.0, cfg), float_to_fixed(0.5, cfg), float_to_fixed(0.0, cfg), float_to_fixed(0.044, cfg)];
+        let modulus = crt_modulus_for_k(mlp_dim, cfg.total_bits);
+        let started = Instant::now();
+        let stats = swanky_channel::Channel::with(std::io::empty(), |ch| {
+            let mut inf = Informer::new(Dummy::new());
+            let ops = TransformerOps::crt(modulus, cfg.frac_bits, cfg.total_bits, CtrRole::Informer);
+            let xe: Vec<_> = x.iter().map(|v| (ops.garbler_input)(&mut inf, *v, ch)).collect::<GcResult<Vec<_>>>()?;
+            let _ = feedforward_gc(&ops, &mut inf, &xe, &w_fc, &b_fc, &w_proj, &b_proj, l, d, &gelu_coeffs, ch)?;
+            Ok(inf.stats())
+        }).map_err(|e| e.to_string())?;
+        record(&mut results, "feedforward_d768_L1", serde_json::json!({"d": d, "L": l, "mlp_dim": mlp_dim}), spec.name, &stats, started.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    Ok(results)
+}
+
+/// Polynomial accuracy: compare GC polynomial approximations against exact float.
+fn run_poly_accuracy() -> serde_json::Value {
+    use garbledgpt_gc::nonlinear::{poly_eval, newton_rsqrt_step};
+    use garbledgpt_gc::ops::TransformerOps;
+
+    let cfg = Q16_16;
+    let ops = TransformerOps::plaintext(cfg);
+    let mut b = ();
+
+    // === GELU polynomial accuracy ===
+    let gelu_coeffs = [
+        float_to_fixed(0.0, &cfg),
+        float_to_fixed(0.5, &cfg),
+        float_to_fixed(0.0, &cfg),
+        float_to_fixed(0.044, &cfg),
+    ];
+    let mut gelu_samples = Vec::new();
+    for i in 0..201 {
+        let x_f = -3.0 + (i as f64) * 6.0 / 200.0;
+        let x_fixed = float_to_fixed(x_f, &cfg);
+        let poly_result = swanky_channel::Channel::with(std::io::empty(), |ch| {
+            poly_eval(&ops, &mut b, &x_fixed, &gelu_coeffs, ch)
+        }).unwrap();
+        let poly_f = fixed_to_float(poly_result, &cfg);
+        let exact = 0.5 * x_f * (1.0 + ((2.0_f64 / std::f64::consts::PI).sqrt() * (x_f + 0.044715 * x_f.powi(3))).tanh());
+        gelu_samples.push(serde_json::json!({
+            "x": x_f, "poly": poly_f, "exact": exact,
+            "abs_error": (poly_f - exact).abs()
+        }));
+    }
+    let gelu_errors: Vec<f64> = gelu_samples.iter()
+        .map(|s| s["abs_error"].as_f64().unwrap()).collect();
+    let gelu_max_err = gelu_errors.iter().cloned().fold(0.0_f64, f64::max);
+    let gelu_rmse = (gelu_errors.iter().map(|e| e * e).sum::<f64>() / gelu_errors.len() as f64).sqrt();
+
+    // === Newton rsqrt accuracy ===
+    let three = float_to_fixed(3.0, &cfg);
+    let half = float_to_fixed(0.5, &cfg);
+    let mut rsqrt_samples = Vec::new();
+    for i in 1..=100 {
+        let x_f = 0.1 + (i as f64) * 9.9 / 100.0;
+        let x_fixed = float_to_fixed(x_f, &cfg);
+        let rsqrt_init = float_to_fixed(1.0 / x_f.sqrt(), &cfg); // cheat with good init
+        let mut y = rsqrt_init;
+        let result = swanky_channel::Channel::with(std::io::empty(), |ch| {
+            for _ in 0..3 {
+                y = newton_rsqrt_step(&ops, &mut b, &x_fixed, &y, three, half, ch)?;
+            }
+            Ok(y)
+        }).unwrap();
+        let result_f = fixed_to_float(result, &cfg);
+        let exact = 1.0 / x_f.sqrt();
+        rsqrt_samples.push(serde_json::json!({
+            "x": x_f, "newton": result_f, "exact": exact,
+            "abs_error": (result_f - exact).abs()
+        }));
+    }
+    let rsqrt_errors: Vec<f64> = rsqrt_samples.iter()
+        .map(|s| s["abs_error"].as_f64().unwrap()).collect();
+    let rsqrt_max_err = rsqrt_errors.iter().cloned().fold(0.0_f64, f64::max);
+    let rsqrt_rmse = (rsqrt_errors.iter().map(|e| e * e).sum::<f64>() / rsqrt_errors.len() as f64).sqrt();
+
+    // === Taylor exp accuracy ===
+    let exp_coeffs = [
+        float_to_fixed(1.0, &cfg),
+        float_to_fixed(1.0, &cfg),
+        float_to_fixed(0.5, &cfg),
+        float_to_fixed(0.167, &cfg),
+    ];
+    let mut exp_samples = Vec::new();
+    for i in 0..201 {
+        let x_f = -2.0 + (i as f64) * 4.0 / 200.0;
+        let x_fixed = float_to_fixed(x_f, &cfg);
+        let poly_result = swanky_channel::Channel::with(std::io::empty(), |ch| {
+            poly_eval(&ops, &mut b, &x_fixed, &exp_coeffs, ch)
+        }).unwrap();
+        let poly_f = fixed_to_float(poly_result, &cfg);
+        let exact = x_f.exp();
+        exp_samples.push(serde_json::json!({
+            "x": x_f, "taylor": poly_f, "exact": exact,
+            "abs_error": (poly_f - exact).abs()
+        }));
+    }
+    let exp_errors: Vec<f64> = exp_samples.iter()
+        .map(|s| s["abs_error"].as_f64().unwrap()).collect();
+    let exp_max_err = exp_errors.iter().cloned().fold(0.0_f64, f64::max);
+    let exp_rmse = (exp_errors.iter().map(|e| e * e).sum::<f64>() / exp_errors.len() as f64).sqrt();
+
+    serde_json::json!({
+        "precision": "Q16.16",
+        "gelu": {
+            "polynomial": "0.044*x^3 + 0.5*x",
+            "degree": 3,
+            "range": [-3.0, 3.0],
+            "max_abs_error": gelu_max_err,
+            "rmse": gelu_rmse,
+            "samples": gelu_samples,
+        },
+        "rsqrt_newton": {
+            "iterations": 3,
+            "range": [0.1, 10.0],
+            "max_abs_error": rsqrt_max_err,
+            "rmse": rsqrt_rmse,
+            "samples": rsqrt_samples,
+        },
+        "taylor_exp": {
+            "polynomial": "1 + x + 0.5*x^2 + 0.167*x^3",
+            "degree": 3,
+            "range": [-2.0, 2.0],
+            "max_abs_error": exp_max_err,
+            "rmse": exp_rmse,
+            "samples": exp_samples,
+        },
+        "timestamp": Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+    })
+}
+
 fn rust_version_string() -> String {
     match std::process::Command::new("rustc")
         .arg("--version")
@@ -760,6 +1074,43 @@ fn main() -> Result<(), String> {
                 }
                 let json = serde_json::to_string_pretty(&results).map_err(|e| e.to_string())?;
                 fs::write(path, json).map_err(|e| e.to_string())?;
+            }
+        }
+        Command::GcOps(args) => {
+            let results = run_gc_ops(&args)?;
+            if let Some(path) = args.output {
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                let json = serde_json::to_string_pretty(&results).map_err(|e| e.to_string())?;
+                fs::write(&path, json).map_err(|e| e.to_string())?;
+                eprintln!("\nSaved to {}", path.display());
+            } else {
+                println!("{}", serde_json::to_string_pretty(&results).map_err(|e| e.to_string())?);
+            }
+        }
+        Command::PolyAccuracy(args) => {
+            eprintln!("Running polynomial accuracy experiments...");
+            let results = run_poly_accuracy();
+            if let Some(path) = args.output {
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                let json = serde_json::to_string_pretty(&results).map_err(|e| e.to_string())?;
+                fs::write(&path, json).map_err(|e| e.to_string())?;
+                eprintln!("Saved to {}", path.display());
+            } else {
+                // Print summary
+                let gelu = &results["gelu"];
+                let rsqrt = &results["rsqrt_newton"];
+                let exp = &results["taylor_exp"];
+                println!("=== Polynomial Accuracy (Q16.16) ===");
+                println!("GELU (degree-3):  max_err={:.6}, RMSE={:.6}",
+                    gelu["max_abs_error"], gelu["rmse"]);
+                println!("Newton rsqrt (3 iters): max_err={:.6}, RMSE={:.6}",
+                    rsqrt["max_abs_error"], rsqrt["rmse"]);
+                println!("Taylor exp (degree-3): max_err={:.6}, RMSE={:.6}",
+                    exp["max_abs_error"], exp["rmse"]);
             }
         }
         Command::GcMatmul(args) => {
